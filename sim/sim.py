@@ -426,6 +426,7 @@ def run(key, sc, base_income_path, want_hours=True):
                            govany=govany, ssg=ssg, pool_inactive=pool_inactive, w=w), N_REAL, SINK,
                       np.random.default_rng(A.seed + 500)) if DEMOG else None
     demog_year = {}
+    WORK_AGE0 = float(((ph != SINK) & (age >= 18) & (age < 65)).sum())
 
     def people_counts():
         alive = Dg.alive
@@ -641,8 +642,14 @@ def run(key, sc, base_income_path, want_hours=True):
                     demand[s] = gain * LOCAL_SPEND_SHARE * LABOUR_SHARE['services'] / len(LOCAL_SERVICE_SECTORS) / avg(s)
         for s, xs in EXPORT_SECTORS.items():
             demand[s] = demand.get(s, 0) - TRADABLE_EMPLOY_ELAST * xs * app * n0[s] * Wbar
+        # with demography: jobs in every sector grow with the working-age population (the economy keeps its employment
+        # rate; GUESS), on top of what the oil money adds
+        job_grow = 1.0
+        if DEMOG:
+            job_grow = float((Dg.alive & (age >= 18) & (age < 65)).sum()) / WORK_AGE0
+            for s_ in secs: demand.setdefault(s_, 0.0)
         for s, extra in demand.items():
-            target = int(round(extra / Wbar)) + n0[s]
+            target = int(round(extra / Wbar)) + int(round(n0[s] * job_grow))
             cur = np.where((sec == s) & emp)[0]; gap = target - len(cur)
             if gap > 0:
                 gap = min(gap, int(MAX_SECTOR_GROWTH * max(len(cur), 200)))
