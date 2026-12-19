@@ -48,6 +48,8 @@ PURPOSE_KIND = {'school': 'school', 'shop': 'shop', 'health': 'hospital', 'gov':
 # distance decay (km) of the gravity choice: people go to nearby schools and shops, farther to work. GUESS
 DECAY_KM = {'work': 10.0, 'school': 3.0, 'shop': 2.5, 'health': 8.0, 'gov': 6.0}
 MINE_DECAY_KM = 60.0
+# long trips (to family in the districts, the beach, the interior): 30 km or more, gravity with a 60 km decay. GUESS
+LONG_MIN_KM, LONG_DECAY_KM = 30.0, 60.0
 CANDIDATES = 60          # nearest destinations of a kind considered per household
 SNAP_KM = 2.5            # a destination or home farther than this from any road is not reached by car
 
@@ -228,3 +230,22 @@ def choose_destinations(net: Network, dweight: np.ndarray, rng: np.random.Genera
     every = np.arange(n)
     for p, kind in PURPOSE_KIND.items():
         net.hh_dest[p] = pick(every, kind, DECAY_KM[p])
+    net.hh_dest['long'] = pick_long(net, dweight, hcomp, dcomp, rng)
+
+
+def pick_long(net: Network, dweight: np.ndarray, hcomp: np.ndarray, dcomp: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """one far-away destination per car-owning household: a place 30 km or more away by the same roads (a town,
+    village or work area: the traffic model's zones), bigger and nearer places more likely"""
+    out = np.full(len(net.hh_id), -1, dtype=np.int64)
+    zones = np.flatnonzero((net.dest_kind == 'zone') & (net.dest_node >= 0))
+    rows = np.flatnonzero((net.hh_car > 0) & (net.hh_node >= 0))
+    zx, zy = net.dest_xy[zones, 0], net.dest_xy[zones, 1]
+    for c0 in range(0, len(rows), 4000):
+        r = rows[c0:c0 + 4000]
+        d = np.hypot((net.hh_xy[r, 0, None] - zx[None, :]) * DEG_KM * KX, (net.hh_xy[r, 1, None] - zy[None, :]) * DEG_KM)
+        w = dweight[zones][None, :] * np.exp(-d / LONG_DECAY_KM) * (d >= LONG_MIN_KM) * (dcomp[zones][None, :] == hcomp[r, None])
+        tot = w.sum(axis=1)
+        u = rng.random(len(r)) * tot
+        k = np.minimum((np.cumsum(w, axis=1) < u[:, None]).sum(axis=1), len(zones) - 1)
+        out[r[tot > 0]] = zones[k[tot > 0]]
+    return out

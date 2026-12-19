@@ -5,7 +5,9 @@ import { AreaRow, DayType, HourlyRow, IncomeBin, NationalRow, Run, Scenario, Sec
 import { EventsService } from './events.service';
 import { areaDomain, hourlyValue, metricByKey, sortPeriods } from './metrics';
 import { BikeLevel, DEST_KINDS, TrafficSummary } from './destinations';
+import { GoldPolicy, GoldResult, HG_METRIC, withMercury } from './gold';
 import { HouseholdDay } from './cars';
+import { ResponseCache } from './cache';
 
 /**
  * A resource whose value stays on the last answer while the next one loads (a new year or day type), so the map
@@ -19,22 +21,54 @@ function keepLast<T>(r: HttpResourceRef<T>, empty: T) {
   return { value: value.asReadonly(), reload: () => r.reload(), isLoading: r.isLoading, ref: r };
 }
 
+/** a point on the timeline: what one step of the clock shows */
+export interface TimePoint { period: string; month: number; hour: number; }
+
+/** the requests behind the map for one point in time; the resources and the clock's prefetch use the same ones (cache keys) */
+export function areasReq(runId: number, period: string) {
+  return { url: `/api/runs/${runId}/areas`, params: { period } };
+}
+export function hourlyReq(runId: number, period: string, dayType: DayType, month: number) {
+  return { url: `/api/runs/${runId}/hourly`, params: { period, day_type: dayType, month } };
+}
+export type Weather = 'dry' | 'rain';
+export function trafficReq(runId: number, period: string, dayType: DayType, hour: number, bike: BikeLevel, month: number, weather: Weather) {
+  return { url: `/api/runs/${runId}/traffic`, params: { period, day_type: dayType, hour, bike, month, weather } };
+}
+
+/**
+ * Where the clock goes from `t`: month by month over the years ('years'), hour by hour on into the next month and
+ * year ('year'), or the 24 hours of one day round and round ('day'). Runs without hourly results step a year at a time.
+ */
+export function nextTime(t: TimePoint, periods: string[], zoom: 'years' | 'year' | 'day', hourly: boolean): TimePoint {
+  const i = Math.max(0, periods.indexOf(t.period));
+  const nextPeriod = periods.length ? periods[(i + 1) % periods.length] : t.period;
+  if (!hourly) return { ...t, period: nextPeriod };
+  if (zoom === 'years') return t.month === 12 ? { ...t, period: nextPeriod, month: 1 } : { ...t, month: t.month + 1 };
+  const hour = (t.hour + 1) % 24;
+  if (hour !== 0 || zoom === 'day') return { ...t, hour };
+  return t.month === 12 ? { period: nextPeriod, month: 1, hour } : { ...t, month: t.month + 1, hour };
+}
+
 /** milliseconds per step when playing years and hours, by speed */
 export const YEAR_MS = { slow: 5000, normal: 2500, fast: 1000 };
 export const HOUR_MS = { slow: 3000, normal: 1500, fast: 600 };
-import { GoldPolicy, GoldResult, HG_METRIC, withMercury } from './gold';
+export const MONTH_MS = { slow: 3000, normal: 1500, fast: 600 };
 
 /** All app state as signals. Data follows the selection automatically (httpResource re-fetches when inputs change). */
 @Injectable({ providedIn: 'root' })
 export class Store {
   private readonly http = inject(HttpClient);
   private readonly events = inject(EventsService);
+  private readonly cache = inject(ResponseCache);
 
   // ---- selection
   readonly scenario = signal<Scenario>('oil_balanced');
   readonly metricKey = signal('median_inc_pp');
   readonly periodIndex = signal(0);
   readonly hour = signal(20);
+  /** month 1-12 of the chosen year (the hourly results differ by month: heat, school holidays, sunshine) */
+  readonly month = signal(1);
   readonly dayType = signal<DayType>('weekday');
   readonly selectedArea = signal('Suriname');
   readonly showDots = signal(false);
@@ -55,11 +89,21 @@ export class Store {
   readonly destKinds = signal<string[]>(DEST_KINDS.map((k) => k.key));
   /** scenario: separated cycle paths (some car and moped trips switch to a bike) */
   readonly bike = signal<BikeLevel>('none');
+  /** scenario: heavy rain in the morning and afternoon rush, low streets flood */
+  readonly weather = signal<Weather>('dry');
   /**
    * one clock for the hour and year bars: 'day' loops the hours of the chosen year; 'years' runs through each year's
    * day hour by hour and then moves on to the next year (years only, when the run has no hourly results)
    */
-  readonly play = signal<'off' | 'day' | 'years'>('off');
+  readonly playing = signal(false);
+  /**
+   * the timeline's zoom, which is also what play steps through:
+   * 'years' month by month over all years (same hour), 'year' hour by hour through every month of the year and on
+   * into the next year, 'day' the 24 hours of the chosen month, round and round
+   */
+  readonly zoom = signal<'years' | 'year' | 'day'>('years');
+  /** traffic for the chosen month, or for the average day of the year when stepping month by month (10 s a month) */
+  readonly trafficMonth = computed(() => (this.zoom() === 'years' ? 0 : this.month()));
   /** playback speed of the hour and year bars */
   readonly speed = signal<'slow' | 'normal' | 'fast'>('normal');
   /** scenario: small-scale gold and mercury, with a policy ('off' hides it) */
@@ -79,7 +123,7 @@ export class Store {
 
   // ---- results for the selection
   readonly areas = keepLast(httpResource<AreaRow[]>(
-    () => (this.runId() && this.periods().length ? { url: `/api/runs/${this.runId()}/areas`, params: { period: this.period() } } : undefined),
+    () => (this.runId() && this.periods().length ? areasReq(this.runId()!, this.period()) : undefined),
     { defaultValue: [] },
   ), []);
   readonly sectors = httpResource<SectorRow[]>(
@@ -91,7 +135,7 @@ export class Store {
     { defaultValue: [] },
   );
   readonly hourly = keepLast(httpResource<HourlyRow[]>(
-    () => (this.runId() && this.periods().length ? { url: `/api/runs/${this.runId()}/hourly`, params: { period: this.period(), day_type: this.dayType() } } : undefined),
+    () => (this.runId() && this.periods().length ? hourlyReq(this.runId()!, this.period(), this.dayType(), this.month()) : undefined),
     { defaultValue: [] },
   ), []);
   /** yearly national figures of the selected run (electricity, solar, prices) */
@@ -137,17 +181,25 @@ export class Store {
   readonly hasHourly = computed(() => this.hourly.value().length > 0);
   /** every household's trips loaded onto the roads for the chosen hour: jams, busy roads, people at destinations */
   readonly traffic = httpResource<TrafficSummary | null>(
-    () => (this.runId() && this.hasHourly() ? { url: `/api/runs/${this.runId()}/traffic`, params: { period: this.period(), day_type: this.dayType(), hour: this.hour(), bike: this.bike() } } : undefined),
+    () => (this.runId() && this.hasHourly() ? trafficReq(this.runId()!, this.period(), this.dayType(), this.hour(), this.bike(), this.trafficMonth(), this.weather()) : undefined),
     { defaultValue: null },
   );
+  /** when the traffic resource started loading (the clock waits for it a little while) */
+  private trafficSince = 0;
+  private readonly trafficStart = effect(() => { if (this.traffic.isLoading()) this.trafficSince = Date.now(); });
   /** the last traffic answer, kept while the next hour loads (so the map does not flash) */
   readonly trafficNow = linkedSignal<TrafficSummary | null, TrafficSummary | null>({
     source: () => (this.traffic.hasValue() ? this.traffic.value() : null),
     computation: (v, prev) => v ?? (this.hasHourly() ? prev?.value ?? null : null),
   });
+  /** household petrol over the year (all day types, short and long trips) */
+  readonly fuel = httpResource<{ petrol_ml_year: number; long_share_pct: number; with_long: { car_km_year_mn: number; co2_kt_year: number }; compare: { household_survey_ml: number; eia_petrol_all_uses_ml: number } } | null>(
+    () => (this.runId() && this.hasHourly() ? { url: `/api/runs/${this.runId()}/fuel`, params: { period: this.period() } } : undefined),
+    { defaultValue: null },
+  );
   readonly householdDay = httpResource<HouseholdDay | null>(
     () => (this.selectedHh() !== null && this.runId()
-      ? { url: `/api/runs/${this.runId()}/households/${this.selectedHh()}`, params: { period: this.period(), day_type: this.dayType(), bike: this.bike() } }
+      ? { url: `/api/runs/${this.runId()}/households/${this.selectedHh()}`, params: { period: this.period(), day_type: this.dayType(), bike: this.bike(), month: this.trafficMonth() } }
       : undefined),
     { defaultValue: null },
   );
@@ -173,33 +225,55 @@ export class Store {
     // a new speed restarts the timer
     effect(() => {
       clearInterval(this.timer);
-      const mode = this.play();
-      if (mode === 'off') return;
-      const hourly = this.hasHourly();
-      this.timer = setInterval(() => this.tick(), mode === 'years' && !hourly ? YEAR_MS[this.speed()] : HOUR_MS[this.speed()]);
+      if (!this.playing()) return;
+      const yearly = !this.hasHourly();
+      this.timer = setInterval(() => this.tick(), yearly ? YEAR_MS[this.speed()] : this.zoom() === 'years' ? MONTH_MS[this.speed()] : HOUR_MS[this.speed()]);
     });
     this.events.on((e) => this.onEvent(e));
   }
 
-  /** one step of the clock: the next hour, and after 23:00 the next year when playing years */
+  /** one step of the clock (see nextTime), then fetch the step after it while this one shows */
   tick(): void {
-    const mode = untracked(this.play);
-    // wait until the map, charts and jams show the hour and year on the bars before moving on
-    if (untracked(this.areas.isLoading) || untracked(this.hourly.isLoading) || untracked(this.traffic.isLoading)) return;
-    if (mode === 'years' && untracked(this.hour) === 12) this.prefetchNextYear();
-    if (mode === 'years' && !untracked(this.hasHourly)) { this.stepPeriod(); return; }
-    const next = (untracked(this.hour) + 1) % 24;
-    this.hour.set(next);
-    if (next === 0 && mode === 'years') this.stepPeriod();
+    // wait until the map, charts and jams show the time on the timeline before moving on; jams that are still being
+    // computed (the first time for a year or month, before the traffic service got to it) hold the clock 3 s at most
+    const trafficWaiting = untracked(this.traffic.isLoading) && Date.now() - this.trafficSince < 3000;
+    if (untracked(this.areas.isLoading) || untracked(this.hourly.isLoading) || trafficWaiting) return;
+    untracked(() => {
+      const now = this.now();
+      const next = nextTime(now, this.periods(), this.zoom(), this.hasHourly());
+      this.goTo(next);
+      this.prefetch(nextTime(next, this.periods(), this.zoom(), this.hasHourly()));
+    });
   }
 
-  /** start the next year's traffic in the background, so the year change does not wait for it */
-  private prefetchNextYear(): void {
-    const ps = this.periods(), i = ps.indexOf(this.period());
-    const next = ps[(i + 1) % ps.length];
-    if (!this.runId() || !next || next === this.period()) return;
-    const q = new URLSearchParams({ period: next, day_type: this.dayType(), hour: '0', bike: this.bike() });
-    void fetch(`/api/runs/${this.runId()}/traffic?${q}`).catch(() => undefined);
+  /** the point on the timeline that is showing */
+  now(): TimePoint { return { period: this.period(), month: this.month(), hour: this.hour() }; }
+
+  private goTo(t: TimePoint): void {
+    const i = this.periods().indexOf(t.period);
+    if (i >= 0) this.periodIndex.set(i);
+    this.month.set(t.month);
+    this.hour.set(t.hour);
+  }
+
+  /** start the requests for a coming step, so the clock does not wait for them (answers land in ResponseCache) */
+  prefetch(t: TimePoint): void {
+    const runId = this.runId();
+    if (!runId) return;
+    const hourly = this.hasHourly();
+    const reqs = [areasReq(runId, t.period)];
+    if (hourly) {
+      reqs.push(hourlyReq(runId, t.period, this.dayType(), t.month) as never);
+      reqs.push(trafficReq(runId, t.period, this.dayType(), t.hour, this.bike(), this.zoom() === 'years' ? 0 : t.month, this.weather()) as never);
+    }
+    for (const r of reqs) this.http.get(r.url, { params: r.params }).subscribe({ error: () => undefined });
+  }
+
+  /** next month; after December the next year */
+  stepMonth(): void {
+    const m = untracked(this.month) % 12 + 1;
+    this.month.set(m);
+    if (m === 1) this.stepPeriod();
   }
 
   /** true while the bars have moved on but the data for them is still loading */
@@ -212,6 +286,7 @@ export class Store {
 
   /** Live update: a run finished another year, or changed status. */
   onEvent(e: SimEvent): void {
+    this.cache.dropRun(e.run_id);
     this.runs.reload();
     if (e.kind === 'status') {
       this.scenarios.reload();

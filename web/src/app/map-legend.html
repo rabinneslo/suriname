@@ -1,0 +1,43 @@
+<div class="legend" [class.folded]="!expanded()">
+  <div class="head">
+    <b>{{ store.metric().label }}{{ store.metric().hourly ? ' at ' + store.hour() + ':00' : ', ' + periodLabel(store.period()) }}</b>
+    <button type="button" class="fold" (click)="expanded.set(!expanded())" [attr.aria-expanded]="expanded()" data-testid="legend-fold"
+            [title]="expanded() ? 'Hide the key' : 'Show the key'">{{ expanded() ? '–' : 'Key' }}</button>
+  </div>
+  @if (scaleKey().length > 1) {
+    <span class="scale" data-testid="color-scale">
+      @for (c of scaleKey(); track $index) { <i [style.background]="c.color" [title]="c.label"></i> }
+      <small>{{ scaleKey()[0].label }} … {{ scaleKey()[scaleKey().length - 1].label }}+</small>
+    </span>
+  }
+  @if (store.showVehicles() && store.trafficStats(); as t) {
+    <span class="traffic" data-testid="traffic-stats">
+      @if (t.day; as d) {
+        <i class="dot car"></i><span data-testid="cars-driving">{{ d.driving | number }}</span> cars driving <i class="dot parked"></i>{{ d.parked | number }} parked
+        @if (expanded()) { <small> · every car one to one{{ d.shown < d.total ? ' (' + (d.shown | number) + ' of ' + (d.total | number) + ' in view; zoom in for all)' : '' }} · click a car or house</small> }
+      } @else if (t.tripsHour !== undefined) {
+        <i class="dot car"></i><span data-testid="trips-hour">{{ t.tripsHour.toLocaleString('en-US') }}</span> car trips this hour
+        @if (expanded()) { <small> (from homes nearby; 1 car ≈ {{ t.tripPerDot | number: '1.0-0' }}){{ store.carMode() === 'day' ? ' · zoom in to see every car' : '' }}</small> }
+      } @else {
+        <i class="dot car"></i>{{ t.cars.toLocaleString('en-US') }} cars
+      }
+      <i class="dot moped"></i>{{ t.mopeds.toLocaleString('en-US') }} mopeds
+      <i class="dot walk"></i>{{ t.walkers.toLocaleString('en-US') }} on foot or bike
+      @if (expanded()) { <small> · 1 dot ≈ {{ t.perDot }}</small> }
+    </span>
+  }
+  @if (expanded()) {
+    @if (store.showVehicles() && store.trafficStats(); as t) {
+      <span class="note"><i class="ring"></i>Red ring (zoomed in): a car within 15 m of someone on a moped, bike or foot, about {{ (t.passings / 1e6).toFixed(1) }} million times this hour. Mixed traffic slows cars from {{ t.speedFree.toFixed(0) }} to {{ t.speedMixed.toFixed(0) }} km/h.</span>
+    }
+    @if (store.roads() === 'jams' && store.trafficNow()) {
+      <span data-testid="jam-legend"><i class="line" style="background:#4ade80"></i>free <i class="line" style="background:#facc15"></i>moderate <i class="line" style="background:#f97316"></i>busy <i class="line" style="background:#dc2626"></i>jam <i class="line" style="background:#7f1d1d"></i>heavy jam</span>
+    }
+    @if (store.showSolar() && solarRun()) { <span><i class="dot sun"></i>rooftop solar ({{ store.national.value().at(-1)?.solar_households?.toLocaleString('en-US') }} homes by {{ store.national.value().at(-1)?.year }})</span> }
+    @if (store.bike() !== 'none') { <span><i class="line" style="background:repeating-linear-gradient(90deg,#15803d 0 5px,transparent 5px 8px)"></i>cycle path (scenario)</span> }
+    @if (store.showHouses()) { <span><i class="house car"></i>house with a car <i class="house"></i>without (zoom in)</span> }
+    @if (store.showDots() && !store.metric().hourly) { <span>Dots: income per person, red = low, green = high.</span> }
+    @if (store.metricKey() === 'hg_high_pct') { <span class="note">Mercury: share of people with hair over 2 µg/g, from river fish near gold mining; mostly Maroon and Indigenous villages.</span> }
+    @if (store.showDestinations()) { <span class="note">Icons: schools, hospitals, offices, shops, ports, mines. The soft disc grows with the people there this hour.</span> }
+  }
+</div>

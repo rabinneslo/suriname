@@ -39,7 +39,8 @@ web (nginx) ──► api (FastAPI) ──► db (PostgreSQL 17 + PostGIS)
   forest cleared and muddy rivers, mercury in river fish (with a lag), health in interior villages that eat that fish
   (high hair mercury, children's IQ, people needing care) and the government budget (small-scale gold royalties, health
   care, the policy's cost). Every assumption is listed at the top of the module and returned with the answer.
-* **web**: map coloured by resort (per year) or district (per hour), year bar and hour bar with play, trend per scenario,
+* **web**: map coloured by resort (per year) or district (per hour), one timeline (all years month by month, one year
+  hour by hour, or one day) with play, trend per scenario,
   day profile, income histogram, sectors, resort ranking, and a form to start new runs. Roads coloured by how busy they
   are each hour, a list of the worst jams, and schools, hospitals, government, offices, shops, ports and mines as icons
   (with the people there this hour).
@@ -113,3 +114,33 @@ Model assumptions (oil revenue path, wages, trip rates) are guesses documented i
   gain nothing on their bill under any of the three designs (surplus already earns the tariff or more), so batteries
   need such a programme or a time-of-use tariff.
 * All results per year are in `national_results` (and `/api/runs/{id}/national`); households with panels in `run_solar`.
+
+## One set of numbers across the models
+
+* **Car trips.** The household simulation (`sim/sim.py`) makes about 290,000 car trips on a weekday in 2026; the
+  traffic model loads exactly those onto the roads, plus 20% for lorries, buses and taxis. The first traffic model (the
+  `daily_vehicles` in `data/roads.geojson` and `car_trips_in` in `data/zones.csv`) had about 478,000. Its volumes are
+  no longer shown: 'Vehicles per day' and the moving traffic come from the household model of the chosen run and time;
+  its zones only weigh where 'other workplaces' are. Check: the Jules Wijdenbosch bridge gets about 24,600 vehicles a
+  day in the household model; press reports say about 26,800.
+* **Small-scale gold miners.** 4,500 in the simulation's private households, 2,100 in gold-field camps (6,650 in the
+  census), and 15,000 in the gold scenario: the rest (about 8,400) are not counted by the census (mostly foreign
+  garimpeiros). Only the census miners earn household income in the simulation.
+* **Fuel.** The traffic model now also has long trips (30 km+, to family in the districts, the beach, the interior:
+  0.05 a car on a weekday, 0.25 on a Sunday, GUESS) and counts the whole year (250 weekdays, 52 Saturdays between a
+  weekday and a Sunday, 63 Sundays and holidays). Household cars then drive about 1.7 billion km a year (13,000 km a car)
+  and burn about 164 million litres of petrol at 9 l/100 km (`/api/runs/{id}/fuel`); before, with weekday short trips
+  only, it was 87. For comparison: households report about 237 million litres (survey spending), and Suriname uses about
+  262 million litres of petrol a year in all (EIA, 2023), including taxis, boats, generators and gold-field machines.
+  With long trips the Wijdenbosch bridge gets about 29,000 vehicles a day (press: about 26,800).
+* **Rain.** `weather=rain` (traffic, trips, cars, road volumes): heavy showers in the morning and afternoon rush (6-9 and
+  14-18), every road loses 15% capacity, and the low minor streets of North Paramaribo and the old centre flood (half
+  capacity, 40% speed). About 1-6 such days a month (most in May-June). GUESSES until there is a flood map of the city.
+* **Population growth** (`sim/demography.py`, on by default; `--demography off` gives the old weights by district).
+  Every person gets a year older each year; babies are born (17.3 per 1,000) and people die (6.65 per 1,000), scaled to
+  Suriname's 2023 rates with the usual age patterns; about 1,000 people emigrate a year (net, mostly young adults, and
+  a few whole households); grown children leave home with their partner and children and start a household, a third of
+  them in the growing suburbs (Wanica, Para, Commewijne). AOV, child allowance, the poverty line and electricity follow
+  the household's people; at 65 half of the workers retire and a young person in the district takes the job.
+  Result (oil, half saved): 627,000 people in 2026, 673,000 in 2035 (+0.8% a year), households +1.4% a year, people
+  60+ from 14% to 17%. New households are in the results per resort but not on the map (the map shows 2026's homes).

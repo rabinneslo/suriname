@@ -1,22 +1,30 @@
 import { DecimalPipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, inject, signal, viewChild } from '@angular/core';
 import * as d3 from 'd3';
-import { Store } from './store';
+import { Store, Weather } from './store';
 import { EventsService } from './events.service';
 import { MapView } from './map';
 import { BarChart, Bar } from './charts/bar-chart';
 import { Histogram } from './charts/histogram';
 import { LineChart, Series } from './charts/line-chart';
-import { colorClasses, AREA_METRICS, HOURLY_METRICS, SCENARIO_COLOR, SCENARIO_LABEL, formatValue, hourlyValue, periodLabel, sumHourly } from './metrics';
+import { AREA_METRICS, HOURLY_METRICS, SCENARIO_COLOR, SCENARIO_LABEL, formatValue, hourlyValue, periodLabel, sumHourly } from './metrics';
 import { Run, Scenario } from './models';
 import { POWER_COLORS, peakSeries, powerStats, powerYears, priceStats, rowFor, verdict } from './power';
 import { BIKE_LEVELS, DEST_KINDS, TrafficHour } from './destinations';
 import { CarPlan, dayLines } from './cars';
 import { GOLD_POLICIES, GoldPolicy, GoldYear, HG_METRIC } from './gold';
+import { BikeLevel } from './destinations';
+import { TimelineBar } from './timeline-bar';
+import { MapLegend } from './map-legend';
+import { Section } from './ui/section';
+import { persisted } from './ui/prefs';
+
+/** the tabs of the details panel */
+export type DetailTab = 'overview' | 'traffic' | 'energy' | 'gold';
 
 @Component({
   selector: 'app-root',
-  imports: [MapView, BarChart, Histogram, LineChart, DecimalPipe],
+  imports: [MapView, MapLegend, TimelineBar, Section, BarChart, Histogram, LineChart, DecimalPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './app.html',
   styleUrl: './app.css',
@@ -58,9 +66,35 @@ export class App {
     return g?.today.find((r) => r.year === g.year) ?? null;
   });
 
+  // layout: side panels that fold away, and the tab of the details panel
+  protected readonly showControls = persisted('panel.controls', true);
+  protected readonly showDetails = persisted('panel.details', true);
+  protected readonly tab = signal<DetailTab>('overview');
+  protected readonly tabs = computed(() => {
+    const t: { key: DetailTab; label: string }[] = [{ key: 'overview', label: 'Overview' }];
+    if (this.store.hasHourly()) t.push({ key: 'traffic', label: 'Traffic' });
+    if (this.peakSeries().length) t.push({ key: 'energy', label: 'Energy' });
+    if (this.store.goldPolicy() !== 'off') t.push({ key: 'gold', label: 'Gold' });
+    return t;
+  });
+  /** the chosen tab, or the overview when its scenario was switched off */
+  protected readonly shownTab = computed(() => (this.tabs().some((t) => t.key === this.tab()) ? this.tab() : 'overview'));
+  protected readonly activeRunCount = computed(() => this.store.activeRuns().length);
+
+  protected setWeather(w: Weather): void {
+    this.store.weather.set(w);
+    if (w !== 'dry') { this.tab.set('traffic'); this.showDetails.set(true); }
+  }
+
+  protected setBike(b: BikeLevel): void {
+    this.store.bike.set(b);
+    if (b !== 'none') { this.tab.set('traffic'); this.showDetails.set(true); }
+  }
+
   protected setGold(p: GoldPolicy): void {
     const was = this.store.goldPolicy();
     this.store.goldPolicy.set(p);
+    if (p !== 'off') { this.tab.set('gold'); this.showDetails.set(true); }
     if (p !== 'off' && was === 'off') {
       this.store.metricKey.set(HG_METRIC);
       if (!this.store.destKinds().includes('mine_gold')) this.store.destKinds.update((ks) => [...ks, 'mine_gold']);
@@ -149,7 +183,6 @@ export class App {
   protected readonly powerStats = computed(() => powerStats(this.powerRow()));
   protected readonly priceStats = computed(() => priceStats(this.powerRow()));
   protected readonly verdict = computed(() => verdict(this.powerRow()));
-  protected readonly solarRun = computed(() => (this.store.national.value().at(-1)?.solar_households ?? 0) > 5000);
 
   protected readonly ranking = computed(() => {
     const m = this.store.metric();
@@ -157,12 +190,6 @@ export class App {
     return this.store.mapAreas().filter((a) => a.level === 'resort')
       .sort((a, b) => Number(b[m.key]) - Number(a[m.key]))
       .map((a) => ({ id: a.area_id, name: a.resort, district: a.district, value: formatValue(Number(a[m.key]), m) }));
-  });
-
-  /** colour classes of the map for the legend */
-  protected readonly scaleKey = computed(() => {
-    const m = this.store.metric();
-    return colorClasses(this.store.colorDomain(), m).map((c) => ({ color: c.color, label: formatValue(c.from, m) }));
   });
 
   protected readonly jamSeries = computed<Series[]>(() => {

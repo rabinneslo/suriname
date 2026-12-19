@@ -58,7 +58,7 @@ def test_rows_orders_columns_and_fills_missing_with_none():
 
 def test_hourly_rows_add_period():
     r = hourly_rows([{'day_type': 'weekday', 'district': 'Para', 'hour': 7, 'car_trips': 12.5}], '2030', 3)
-    assert r[0][:5] == (3, '2030', 'weekday', 'Para', 7)
+    assert r[0][:6] == (3, '2030', 0, 'weekday', 'Para', 7)   # month 0: the whole year
     assert r[0][1 + HOURLY_COLS.index('car_trips')] == 12.5
 
 

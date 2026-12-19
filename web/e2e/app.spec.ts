@@ -42,15 +42,15 @@ test.describe('Suriname simulation app', () => {
     await expect(page.getByTestId('area-value')).toContainText('%');
   });
 
-  test('time bar moves through the years', async ({ page }) => {
+  test('one timeline moves through the years and months', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByTestId('year')).toHaveText('2026');
-    const slider = page.getByTestId('year-slider');
-    await expect.poll(async () => Number(await slider.getAttribute('max'))).toBeGreaterThan(0);
-    await slider.fill('1');
+    const slider = page.getByTestId('timeline');   // all years: one step per month
+    await expect.poll(async () => Number(await slider.getAttribute('max'))).toBeGreaterThan(12);
+    await slider.fill('12');
     await expect(page.getByTestId('year')).toHaveText('2027');
     await page.getByTestId('play').click();
-    await expect(page.getByTestId('year')).not.toHaveText('2027', { timeout: 5000 });
+    await expect(page.getByTestId('time-label')).not.toContainText('Jan 2027', { timeout: 10000 });
     await page.getByTestId('play').click();
   });
 
@@ -63,11 +63,13 @@ test.describe('Suriname simulation app', () => {
   });
 
   test('traffic: moving cars, mopeds and people, and houses when zoomed in', async ({ page }) => {
+    test.setTimeout(180_000);
     await page.goto('/');
     await expect(page.getByTestId('map')).toHaveAttribute('data-ready', 'true');
     await expect(page.getByTestId('traffic-stats')).toContainText('car');
-    // by default cars start at homes of households with a car
-    await expect(page.getByTestId('trips-hour')).toBeVisible();
+    // by default cars start at homes of households with a car (on a fresh database the first trips wait for the
+    // traffic of the year to be computed)
+    await expect(page.getByTestId('trips-hour')).toBeVisible({ timeout: 90_000 });
     await page.getByTestId('car-mode').selectOption('roads');
     await expect(page.getByTestId('traffic-stats')).toContainText('cars');
     await page.getByTestId('car-mode').selectOption('homes');
@@ -88,6 +90,73 @@ test.describe('Suriname simulation app', () => {
     await expect.poll(() => page.evaluate(() => (window as unknown as { __map: M }).__map.getLayoutProperty('satellite', 'visibility'))).toBe('visible');
   });
 
+  test('controls come in groups that fold and stay folded', async ({ page }) => {
+    await page.goto('/');
+    for (const g of ['scenario', 'map', 'traffic', 'places', 'runs']) await expect(page.getByTestId(`sec-${g}`)).toBeVisible();
+    // the what-if switches sit together
+    const scenario = page.getByTestId('sec-scenario');
+    for (const id of ['scenario', 'weather', 'bike', 'gold']) await expect(scenario.getByTestId(id)).toBeVisible();
+    await expect(page.getByTestId('run-list')).toBeHidden();
+    await page.getByTestId('sec-map').locator('summary').click();
+    await expect(page.getByTestId('metric')).toBeHidden();
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('ui.sec.map'))).toBe('false');
+    await page.reload();
+    await expect(page.getByTestId('metric')).toBeHidden();
+    await page.getByTestId('sec-map').locator('summary').click();
+    await expect(page.getByTestId('metric')).toBeVisible();
+  });
+
+  test('side panels fold away and the map takes the room', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByTestId('map')).toHaveAttribute('data-ready', 'true');
+    const width = () => page.evaluate(() => (window as unknown as { __map: { getCanvas: () => HTMLCanvasElement } }).__map.getCanvas().clientWidth);
+    const before = await width();
+    await page.getByTestId('toggle-controls').click();
+    await page.getByTestId('toggle-details').click();
+    await expect.poll(width).toBeGreaterThan(before + 500);
+    await page.getByTestId('toggle-controls').click();
+    await page.getByTestId('toggle-details').click();
+    await expect(page.getByTestId('area-title')).toBeVisible();
+  });
+
+  test('details come in tabs; a scenario opens its tab', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByTestId('tab-overview')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('ranking')).toBeVisible();
+    await expect(page.getByTestId('tab-traffic')).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId('tab-traffic').click();
+    await expect(page.getByTestId('jams')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('ranking')).toHaveCount(0);
+    await page.getByTestId('gold').selectOption('none');
+    await expect(page.getByTestId('tab-gold')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('gold-panel')).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId('gold').selectOption('off');
+    await expect(page.getByTestId('tab-gold')).toHaveCount(0);
+    await expect(page.getByTestId('tab-overview')).toHaveAttribute('aria-selected', 'true');
+  });
+
+  test('playing a day a second time needs no new results from the server', async ({ page }) => {
+    test.setTimeout(180_000);
+    const asked: string[] = [];
+    page.on('request', (r) => { if (/\/api\/runs\/\d+\/(traffic|trips|hourly|areas)\?/.test(r.url())) asked.push(r.url()); });
+    await page.goto('/');
+    await expect(page.getByTestId('zoom-day')).toBeEnabled({ timeout: 60_000 });
+    await page.getByTestId('zoom-day').click();
+    await page.getByTestId('speed').getByRole('button', { name: 'Fast' }).click();
+    const label = page.getByTestId('time-label');
+    const start = await label.textContent();
+    await page.getByTestId('play').click();
+    // a full day: back at the same hour
+    await expect(label).not.toHaveText(start!, { timeout: 10_000 });
+    await expect(label).toHaveText(start!, { timeout: 90_000 });
+    const firstDay = asked.length;
+    await expect(label).not.toHaveText(start!, { timeout: 10_000 });
+    await expect(label).toHaveText(start!, { timeout: 90_000 });
+    await page.getByTestId('play').click();
+    expect(firstDay).toBeGreaterThan(20);
+    expect(asked.length - firstDay).toBeLessThan(3);
+  });
+
   test('a new run shows up and reports progress live', async ({ page }) => {
     test.setTimeout(10 * 60_000);
     await page.goto('/');
@@ -97,6 +166,7 @@ test.describe('Suriname simulation app', () => {
     expect(res.status()).toBe(201);
     const run = await res.json();
     expect(run.id).toBeGreaterThan(Math.max(0, ...before.map((r: { id: number }) => r.id)));
+    await page.getByTestId('sec-runs').locator('summary').click();   // the runs group starts folded
     const item = page.getByTestId('run-list').locator('li', { hasText: `#${run.id} ` });
     await expect(item).toBeVisible(); // arrives through the live event, no reload
     await expect(item).toHaveAttribute('data-status', 'done', { timeout: 9 * 60_000 });

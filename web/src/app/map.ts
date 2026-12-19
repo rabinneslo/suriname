@@ -1,11 +1,14 @@
 import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, afterNextRender, computed, effect, inject, signal, viewChild } from '@angular/core';
 import type { Map as MlMap, MapMouseEvent, Popup, GeoJSONSource, VectorTileSource } from 'maplibre-gl';
+import { HttpClient } from '@angular/common/http';
+import { Subscription } from 'rxjs';
 import { Store } from './store';
 import { colorScale, formatValue, hourlyValue, matchExpression, periodLabel } from './metrics';
 import { Traffic, TrafficRoad, hourShares, CONFLICT_KM } from './vehicles';
 import { TripsResponse, nearOthers, tripPosition } from './trips';
 import { CarsResponse, carState } from './cars';
 import { BIKE_CLASSES, DEST_KEY_EXPR, DEST_KIND, DEST_KINDS, badge, destKey, vcLabel } from './destinations';
+import { diffStates } from './feature-state';
 
 /** guess: people walking or cycling on the road per car trip (the simulation has no walking trips yet) */
 const WALK_PER_CAR_TRIP = 0.3;
@@ -14,6 +17,17 @@ const SIM_HOURS_PER_SECOND = 1 / 60;
 
 const SURINAME_BOUNDS: [number, number, number, number] = [-58.1, 1.8, -53.9, 6.05];
 const PARAMARIBO: [number, number] = [-55.2, 5.83];
+/** households live inside this box: a request for trips or cars never needs to reach further */
+const DATA_BOX: [number, number, number, number] = [-58.2, 1.7, -53.8, 6.2];
+/** how often the numbers under the moving traffic are refreshed in the legend (the dots move every frame) */
+const STATS_MS = 500;
+
+/** the map's view plus a margin, clipped to the country, as an API bbox */
+export function viewBox(w: number, s: number, e: number, n: number, margin: number): string {
+  const mx = (e - w) * margin, my = (n - s) * margin;
+  return [Math.max(w - mx, DATA_BOX[0]), Math.max(s - my, DATA_BOX[1]), Math.min(e + mx, DATA_BOX[2]), Math.min(n + my, DATA_BOX[3])]
+    .map((x) => x.toFixed(4)).join(',');
+}
 /** from this zoom every car of the households in view is drawn with its own day plan */
 export const DAY_ZOOM = 13;
 
@@ -37,14 +51,19 @@ export class MapView implements OnDestroy {
   private readonly traffic = signal<Traffic | null>(null);
   private readonly trips = signal<TripsResponse | null>(null);
   private readonly cars = signal<CarsResponse | null>(null);
-  private carsAbort?: AbortController;
-  private tripsAbort?: AbortController;
+  private readonly http = inject(HttpClient);
+  private carsReq?: Subscription;
+  private tripsReq?: Subscription;
   private loadingTraffic = false;
   private frame = 0;
   private simHours = 0;
   private lastTick = 0;
   /** people there this hour and vehicles arriving per day, per destination id (for the hover box) */
-  private readonly destPeople = new Map<number, [number, number]>();
+  private readonly destPeople = new Map<number, readonly number[]>();
+  /** feature state on the map now, so an hour only touches the roads that changed */
+  private readonly roadState = new Map<number, readonly number[]>();
+  private lastStats = 0;
+  private resize?: ResizeObserver;
   /** bumped when the map stops moving, so dots are placed for the new view */
   private readonly view = signal(0);
 
@@ -92,13 +111,13 @@ export class MapView implements OnDestroy {
       this.map.setLayoutProperty('resort-fill', 'visibility', dots || hourly ? 'none' : 'visible');
       this.map.setLayoutProperty('roads', 'visibility', roads === 'off' ? 'none' : 'visible');
       this.map.setPaintProperty('roads', 'line-color', (roads === 'traffic'
-        ? ['interpolate', ['linear'], ['coalesce', ['get', 'daily_vehicles'], 0], 0, '#fde68a', 5000, '#f59e0b', 15000, '#dc2626', 30000, '#7f1d1d']
+        ? ['interpolate', ['linear'], ['coalesce', ['feature-state', 'day'], 0], 0, '#fde68a', 5000, '#f59e0b', 15000, '#dc2626', 30000, '#7f1d1d']
         : roads === 'jams'
           // v/c this hour from the traffic model: grey = no modelled traffic, green free, yellow, orange busy, red jam
           ? ['step', ['coalesce', ['feature-state', 'vc'], -1], '#9ca3af', 0, '#4ade80', 0.5, '#facc15', 0.8, '#f97316', 1, '#dc2626', 1.5, '#7f1d1d']
           : '#374151') as never);
       this.map.setPaintProperty('roads', 'line-width', (roads === 'traffic'
-        ? ['interpolate', ['linear'], ['coalesce', ['get', 'daily_vehicles'], 0], 0, 0.6, 30000, 5]
+        ? ['interpolate', ['linear'], ['coalesce', ['feature-state', 'day'], 0], 0, 0.6, 30000, 5]
         : roads === 'jams'
           ? ['interpolate', ['linear'], ['zoom'],
               8, ['step', ['coalesce', ['feature-state', 'vc'], -1], 0.5, 0.8, 1.5, 1, 2.5],
@@ -127,6 +146,8 @@ export class MapView implements OnDestroy {
       if (!this.ready() || !this.map) return;
       this.map.setLayoutProperty('houses', 'visibility', houses ? 'visible' : 'none');
       for (const id of ['vehicles', 'encounters']) this.map.setLayoutProperty(id, 'visibility', vehicles ? 'visible' : 'none');
+      // the volumes follow the run, year, day type and month
+      this.store.runId(); this.store.period(); this.store.dayType(); this.store.trafficMonth(); this.store.hasHourly(); this.store.weather();
       if (vehicles) void this.startTraffic(); else this.stopTraffic();
     });
     // re-place road users when the hour, day type or year changes
@@ -147,18 +168,16 @@ export class MapView implements OnDestroy {
     // every car of the households in view with its day plan (zoomed in)
     effect(() => {
       const runId = this.store.runId(), period = this.store.period(), day = this.store.dayType(), bike = this.store.bike();
+      const weather = this.store.weather();
       this.view();
       const on = this.ready() && this.store.showVehicles() && this.store.carMode() === 'day' && !!this.map && this.map.getZoom() >= DAY_ZOOM;
       if (!on || !runId || !this.map) { this.cars.set(null); return; }
-      const b = this.map.getBounds(), mx = (b.getEast() - b.getWest()) * 0.3, my = (b.getNorth() - b.getSouth()) * 0.3;
-      const bbox = [b.getWest() - mx, b.getSouth() - my, b.getEast() + mx, b.getNorth() + my].map((x) => x.toFixed(4)).join(',');
-      this.carsAbort?.abort();
-      const ctl = (this.carsAbort = new AbortController());
-      const q = new URLSearchParams({ period, day_type: day, bike, bbox });
-      fetch(`${window.location.origin}/api/runs/${runId}/cars?${q}`, { signal: ctl.signal })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d: CarsResponse | null) => { if (!ctl.signal.aborted) this.cars.set(d); })
-        .catch(() => undefined);
+      const b = this.map.getBounds();
+      const bbox = viewBox(b.getWest(), b.getSouth(), b.getEast(), b.getNorth(), 0.3);
+      // through HttpClient, so a day played round and round over the same view comes from ResponseCache
+      this.carsReq?.unsubscribe();
+      this.carsReq = this.http.get<CarsResponse>(`/api/runs/${runId}/cars`, { params: { period, day_type: day, bike, bbox, month: this.store.trafficMonth(), weather } })
+        .subscribe({ next: (d) => this.cars.set(d), error: () => this.cars.set(null) });
     });
     // the clicked household: its home and lines to its destinations
     effect(() => {
@@ -183,15 +202,12 @@ export class MapView implements OnDestroy {
       const on = this.ready() && this.store.showVehicles() && (mode === 'homes' || (mode === 'day' && !!this.map && this.map.getZoom() < DAY_ZOOM));
       if (!on || !runId || !this.map) { this.trips.set(null); return; }
       // homes in view plus a margin, so cars also drive in from just outside the screen
-      const b = this.map.getBounds(), mx = (b.getEast() - b.getWest()) / 2, my = (b.getNorth() - b.getSouth()) / 2;
-      const bbox = [b.getWest() - mx, b.getSouth() - my, b.getEast() + mx, b.getNorth() + my].map((x) => x.toFixed(4)).join(',');
-      this.tripsAbort?.abort();
-      const ctl = (this.tripsAbort = new AbortController());
-      const q = new URLSearchParams({ period, day_type: day, hour: String(hour), limit: '400', bbox, bike: this.store.bike() });
-      fetch(`${window.location.origin}/api/runs/${runId}/trips?${q}`, { signal: ctl.signal })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d: TripsResponse | null) => { if (!ctl.signal.aborted) this.trips.set(d); })
-        .catch(() => undefined);
+      const b = this.map.getBounds();
+      const bbox = viewBox(b.getWest(), b.getSouth(), b.getEast(), b.getNorth(), 0.5);
+      this.tripsReq?.unsubscribe();
+      const params = { period, day_type: day, hour, limit: 400, bbox, bike: this.store.bike(), month: this.store.trafficMonth(), weather: this.store.weather() };
+      this.tripsReq = this.http.get<TripsResponse>(`/api/runs/${runId}/trips`, { params })
+        .subscribe({ next: (d) => this.trips.set(d), error: () => this.trips.set(null) });
     });
     // rooftop solar: households of the selected run with panels by the selected year
     effect(() => {
@@ -201,20 +217,17 @@ export class MapView implements OnDestroy {
       if (!runId) return;
       (this.map.getSource('solar') as VectorTileSource | undefined)?.setTiles([`${window.location.origin}/api/tiles/solar/{z}/{x}/{y}.pbf?run=${runId}&year=${year}`]);
     });
-    // busy roads and jams this hour (feature state per road), and people at each destination
+    // busy roads and jams this hour (feature state per road), and people at each destination: only what changed
     effect(() => {
       const t = this.store.trafficNow();
       if (!this.ready() || !this.map) return;
       const map = this.map;
-      map.removeFeatureState({ source: 'roads', sourceLayer: 'roads' });
-      map.removeFeatureState({ source: 'destinations' });
-      this.destPeople.clear();
-      if (!t) return;
-      for (const [id, vc, veh] of t.roads) map.setFeatureState({ source: 'roads', sourceLayer: 'roads', id }, { vc, veh });
-      for (const [id, people, arrive] of t.destinations) {
-        map.setFeatureState({ source: 'destinations', id }, { people });
-        this.destPeople.set(id, [people, arrive]);
-      }
+      const roads = diffStates(this.roadState, t?.roads ?? []);
+      for (const id of roads.remove) map.removeFeatureState({ source: 'roads', sourceLayer: 'roads', id });
+      for (const [id, vc, veh, day] of roads.set) map.setFeatureState({ source: 'roads', sourceLayer: 'roads', id }, { vc, veh, day });
+      const dests = diffStates(this.destPeople, t?.destinations ?? []);
+      for (const id of dests.remove) map.removeFeatureState({ source: 'destinations', id });
+      for (const [id, people] of dests.set) map.setFeatureState({ source: 'destinations', id }, { people });
     });
     // cycle paths of the scenario: a green dashed line beside the road
     effect(() => {
@@ -384,10 +397,15 @@ export class MapView implements OnDestroy {
     map.addControl(new ml.NavigationControl({ showCompass: false }), 'top-right');
     map.addControl(new ml.ScaleControl({ unit: 'metric' }), 'bottom-left');
     this.popup = new ml.Popup({ closeButton: false, closeOnClick: false, maxWidth: '260px' });
-    for (const k of DEST_KINDS) {
-      const img = badge(k);
-      if (img) map.addImage(`dest-${k.key}`, img, { pixelRatio: 2 });
-    }
+    // icons are drawn when the map first needs one (drawing emoji is slow, and hidden kinds never need theirs)
+    map.on('styleimagemissing', (e: { id: string }) => {
+      const k = DEST_KIND.get(e.id.replace(/^dest-/, ''));
+      const img = k && e.id.startsWith('dest-') ? badge(k) : null;
+      if (img && !map.hasImage(e.id)) map.addImage(e.id, img, { pixelRatio: 2 });
+    });
+    // follow the size of the box (side panels fold open and shut), not only of the window
+    this.resize = new ResizeObserver(() => map.resize());
+    this.resize.observe(this.box().nativeElement);
     map.on('mousemove', 'destinations', (e) => this.hoverDestination(e));
     map.on('mouseleave', 'destinations', () => { this.popup?.remove(); map.getCanvas().style.cursor = ''; });
     map.on('mousemove', 'roads', (e) => this.hoverRoad(e));
@@ -397,6 +415,8 @@ export class MapView implements OnDestroy {
     map.on('load', () => {
       this.ready.set(true);
       map.flyTo({ center: PARAMARIBO, zoom: 6.4, duration: 0 });
+      // the attribution starts folded, as a small (i)
+      map.getContainer().querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
     });
     map.on('moveend', () => this.view.update((v) => v + 1));
     map.on('mousemove', 'resort-fill', (e) => this.hover(e));
@@ -488,19 +508,24 @@ export class MapView implements OnDestroy {
     this.map.fitBounds([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], { padding: 60, maxZoom: 13 });
   }
 
+  /** run, year, day and month the moving-traffic volumes belong to */
+  private trafficKey = '';
+
   private async startTraffic(): Promise<void> {
-    if (!this.traffic() && !this.loadingTraffic) {
+    // volumes from the household traffic model of the chosen run and time (the same trips as the jams)
+    const runId = this.store.runId();
+    const q = runId && this.store.hasHourly()
+      ? new URLSearchParams({ run_id: String(runId), period: this.store.period(), day_type: this.store.dayType(), month: String(this.store.trafficMonth()), weather: this.store.weather() }).toString()
+      : '';
+    if ((q !== this.trafficKey || !this.traffic()) && !this.loadingTraffic) {
       this.loadingTraffic = true;
       try {
-        const fc = await (await fetch(`${window.location.origin}/api/geo/traffic?v=${Date.now()}`)).json();
-        const roads: TrafficRoad[] = fc.features
-          .filter((f: { geometry: { type: string } }) => f.geometry?.type === 'LineString')
-          .map((f: { properties: Record<string, unknown>; geometry: { coordinates: [number, number][] } }) => ({
-            id: Number(f.properties['id']), cls: String(f.properties['class'] ?? ''), dailyVehicles: Number(f.properties['daily_vehicles']),
-            dailyMopeds: f.properties['daily_mopeds'] === undefined ? undefined : Number(f.properties['daily_mopeds']),
-            congestion: String(f.properties['congestion'] ?? 'free'), coords: f.geometry.coordinates,
-          }));
-        this.traffic.set(new Traffic(roads));
+        // the first traffic model's volumes straight away (static, cached), so road users move at once; the run's own
+        // volumes replace them when they are in (the first time for a year they may take a while to compute)
+        if (!this.traffic()) this.traffic.set(await this.loadTraffic(`v=${Date.now()}`));
+        if (!this.frame) this.frame = requestAnimationFrame((ts) => this.tick(ts));
+        if (q) this.traffic.set(await this.loadTraffic(q));
+        this.trafficKey = q;
       } catch {
         return;
       } finally {
@@ -508,6 +533,18 @@ export class MapView implements OnDestroy {
       }
     }
     if (!this.frame) this.frame = requestAnimationFrame((ts) => this.tick(ts));
+  }
+
+  private async loadTraffic(query: string): Promise<Traffic> {
+    const fc = await (await fetch(`${window.location.origin}/api/geo/traffic?${query}`)).json();
+    const roads: TrafficRoad[] = fc.features
+      .filter((f: { geometry: { type: string } }) => f.geometry?.type === 'LineString')
+      .map((f: { properties: Record<string, unknown>; geometry: { coordinates: [number, number][] } }) => ({
+        id: Number(f.properties['id']), cls: String(f.properties['class'] ?? ''), dailyVehicles: Number(f.properties['daily_vehicles']),
+        dailyMopeds: f.properties['daily_mopeds'] === undefined ? undefined : Number(f.properties['daily_mopeds']),
+        congestion: String(f.properties['congestion'] ?? 'free'), coords: f.geometry.coordinates,
+      }));
+    return new Traffic(roads);
   }
 
   private stopTraffic(): void {
@@ -565,6 +602,8 @@ export class MapView implements OnDestroy {
       pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: t.vehicles[i].kind, c: hit.has(i) ? 1 : 0 }, geometry: { type: 'Point', coordinates: p } }));
     }
     (this.map.getSource('vehicles') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features });
+    if (ts - this.lastStats < STATS_MS && this.store.trafficStats()) return;
+    this.lastStats = ts;
     this.store.trafficStats.set({
       perDot: t.perDot, cars: Math.round(t.onRoad.car), mopeds: Math.round(t.onRoad.moped), walkers: Math.round(t.onRoad.walk),
       passings: Math.round(t.passingsPerHour), close, speedFree: t.carSpeedFree, speedMixed: t.carSpeedMixed,
@@ -575,6 +614,7 @@ export class MapView implements OnDestroy {
 
   ngOnDestroy(): void {
     cancelAnimationFrame(this.frame);
+    this.resize?.disconnect();
     this.map?.remove();
   }
 }

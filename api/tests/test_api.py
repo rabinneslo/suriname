@@ -209,3 +209,32 @@ def test_gold_scenario(client):
     assert g['now']['mercury_t'] < g['today'][1]['mercury_t']
     assert g['years'][0]['people_exposed'] >= 700
     assert client.get(f'/api/runs/{client.run_id}/gold', params={'policy': 'magic'}).status_code == 422
+
+
+def test_traffic_layer_from_the_household_model(client):
+    if not seeded('households', 'destinations', 'roads'):
+        pytest.skip('database not seeded')
+    fc = client.get('/api/geo/traffic', params={'run_id': client.run_id, 'hour': 7}).json()
+    assert fc['features'], 'the run has car trips in Para'
+    p = fc['features'][0]['properties']
+    assert p['daily_vehicles'] >= 1 and p['congestion'] in ('free', 'near capacity', 'busy', 'over capacity')
+    d = client.get(f'/api/runs/{client.run_id}/traffic', params={'hour': 7}).json()
+    assert all(len(r) == 4 and r[3] >= r[2] for r in d['roads'])   # a day carries at least this hour
+
+
+def test_fuel_over_the_year(client):
+    if not seeded('households', 'destinations', 'roads'):
+        pytest.skip('database not seeded')
+    f = client.get(f'/api/runs/{client.run_id}/fuel').json()
+    # the test run has only 120 car trips: check kilometres, not millions of litres
+    assert f['with_long']['car_km_weekday'] > f['short_only']['car_km_weekday'] > 0
+    assert 0 <= f['long_share_pct'] <= 100 and f['compare']['eia_petrol_all_uses_ml'] == 262
+
+
+def test_heavy_rain_slows_traffic(client):
+    if not seeded('households', 'destinations', 'roads'):
+        pytest.skip('database not seeded')
+    wet = client.get(f'/api/runs/{client.run_id}/traffic', params={'hour': 7, 'weather': 'rain'}).json()
+    assert wet['weather']['raining'] and wet['weather']['flooded_km'] > 0
+    assert sum(h['delay_hours'] for h in wet['hours']) >= sum(h['delay_hours'] for h in wet['dry']['hours'])
+    assert client.get(f'/api/runs/{client.run_id}/traffic', params={'weather': 'snow'}).status_code == 422
