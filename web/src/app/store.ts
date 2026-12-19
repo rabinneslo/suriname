@@ -1,11 +1,23 @@
 import { Injectable, computed, effect, inject, linkedSignal, signal, untracked } from '@angular/core';
-import { HttpClient, httpResource } from '@angular/common/http';
+import { HttpClient, HttpResourceRef, httpResource } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { AreaRow, DayType, HourlyRow, IncomeBin, Run, Scenario, SectorRow, SimEvent, TrendRow } from './models';
 import { EventsService } from './events.service';
 import { areaDomain, hourlyValue, metricByKey, sortPeriods } from './metrics';
 import { BikeLevel, DEST_KINDS, TrafficSummary } from './destinations';
 import { HouseholdDay } from './cars';
+
+/**
+ * A resource whose value stays on the last answer while the next one loads (a new year or day type), so the map
+ * keeps its colours instead of going blank and being painted again on every step.
+ */
+function keepLast<T>(r: HttpResourceRef<T>, empty: T) {
+  const value = linkedSignal<T | undefined, T>({
+    source: () => (r.isLoading() ? undefined : r.hasValue() ? r.value() : empty),
+    computation: (v, prev) => (v !== undefined ? v : prev?.value ?? empty),
+  });
+  return { value: value.asReadonly(), reload: () => r.reload(), isLoading: r.isLoading, ref: r };
+}
 
 /** milliseconds per step when playing years and hours, by speed */
 export const YEAR_MS = { slow: 5000, normal: 2500, fast: 1000 };
@@ -61,10 +73,10 @@ export class Store {
   readonly period = computed(() => this.periods()[Math.min(this.periodIndex(), Math.max(0, this.periods().length - 1))] ?? 'Baseline');
 
   // ---- results for the selection
-  readonly areas = httpResource<AreaRow[]>(
+  readonly areas = keepLast(httpResource<AreaRow[]>(
     () => (this.runId() && this.periods().length ? { url: `/api/runs/${this.runId()}/areas`, params: { period: this.period() } } : undefined),
     { defaultValue: [] },
-  );
+  ), []);
   readonly sectors = httpResource<SectorRow[]>(
     () => (this.runId() && this.periods().length ? { url: `/api/runs/${this.runId()}/sectors`, params: { period: this.period(), area_id: this.selectedArea() } } : undefined),
     { defaultValue: [] },
@@ -73,10 +85,10 @@ export class Store {
     () => (this.runId() && this.periods().length ? { url: `/api/runs/${this.runId()}/income-bins`, params: { period: this.period(), area_id: this.selectedArea() } } : undefined),
     { defaultValue: [] },
   );
-  readonly hourly = httpResource<HourlyRow[]>(
+  readonly hourly = keepLast(httpResource<HourlyRow[]>(
     () => (this.runId() && this.periods().length ? { url: `/api/runs/${this.runId()}/hourly`, params: { period: this.period(), day_type: this.dayType() } } : undefined),
     { defaultValue: [] },
-  );
+  ), []);
   readonly trend = httpResource<TrendRow[]>(() => {
     const ids = this.scenarios.value().map((r) => r.id);
     return ids.length ? { url: '/api/trend', params: { area_id: this.selectedArea(), runs: ids.join(',') } } : undefined;
@@ -155,11 +167,26 @@ export class Store {
   /** one step of the clock: the next hour, and after 23:00 the next year when playing years */
   tick(): void {
     const mode = untracked(this.play);
+    // wait until the map, charts and jams show the hour and year on the bars before moving on
+    if (untracked(this.areas.isLoading) || untracked(this.hourly.isLoading) || untracked(this.traffic.isLoading)) return;
+    if (mode === 'years' && untracked(this.hour) === 12) this.prefetchNextYear();
     if (mode === 'years' && !untracked(this.hasHourly)) { this.stepPeriod(); return; }
     const next = (untracked(this.hour) + 1) % 24;
     this.hour.set(next);
     if (next === 0 && mode === 'years') this.stepPeriod();
   }
+
+  /** start the next year's traffic in the background, so the year change does not wait for it */
+  private prefetchNextYear(): void {
+    const ps = this.periods(), i = ps.indexOf(this.period());
+    const next = ps[(i + 1) % ps.length];
+    if (!this.runId() || !next || next === this.period()) return;
+    const q = new URLSearchParams({ period: next, day_type: this.dayType(), hour: '0', bike: this.bike() });
+    void fetch(`/api/runs/${this.runId()}/traffic?${q}`).catch(() => undefined);
+  }
+
+  /** true while the bars have moved on but the data for them is still loading */
+  readonly catchingUp = computed(() => this.areas.isLoading() || this.hourly.isLoading() || this.traffic.isLoading());
 
   stepPeriod(): void {
     const n = this.periods().length;

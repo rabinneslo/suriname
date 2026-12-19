@@ -51,7 +51,7 @@
       @if (!store.hasHourly()) { <small>This run has no hourly results.</small> }
     </fieldset>
     @if (store.play() !== 'off') {
-      <small class="clock" data-testid="clock">{{ store.play() === 'years' ? 'Playing every year, hour by hour: ' : 'Playing the day of ' }}{{ periodLabel(store.period()) }}, {{ store.hour() }}:00</small>
+      <small class="clock" data-testid="clock">{{ store.play() === 'years' ? 'Playing every year, hour by hour: ' : 'Playing the day of ' }}{{ periodLabel(store.period()) }}, {{ store.hour() }}:00{{ store.catchingUp() ? ' · loading this hour…' : '' }}</small>
     }
     <div class="seg speed" data-testid="speed" aria-label="Playback speed">
       <span>Speed</span>
