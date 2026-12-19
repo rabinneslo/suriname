@@ -1,0 +1,9 @@
+# Only needed behind a TLS-inspecting proxy: copy to docker-compose.override.yml (git-ignored)
+# and point the file at your proxy's CA certificate.
+services:
+  worker: { build: { secrets: [extra_ca] } }
+  api: { build: { secrets: [extra_ca] } }
+  web: { build: { secrets: [extra_ca] } }
+secrets:
+  extra_ca:
+    file: /path/to/proxy-ca.crt

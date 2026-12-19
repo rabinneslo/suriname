@@ -1,0 +1,139 @@
+<header class="top">
+  <h1>Suriname household simulation</h1>
+  <span class="live" [class.on]="events.connected()" data-testid="live">{{ events.connected() ? 'Live' : 'Offline' }}</span>
+</header>
+
+<main class="layout">
+  <aside class="controls" aria-label="Controls">
+    <label>Scenario
+      <select data-testid="scenario" [value]="store.scenario()" (change)="store.scenario.set($any(value($event)))">
+        @for (s of scenarioIds; track s) {
+          <option [value]="s" [selected]="s === store.scenario()" [disabled]="!store.scenarios.value().some(r => r.scenario === s)">{{ scenarioLabel[s] }}</option>
+        }
+      </select>
+    </label>
+
+    <label>Colour the map by
+      <select data-testid="metric" [value]="store.metricKey()" (change)="store.metricKey.set(value($event))">
+        <optgroup label="Per resort, per year">
+          @for (m of areaMetrics; track m.key) { <option [value]="m.key" [selected]="m.key === store.metricKey()">{{ m.label }}</option> }
+        </optgroup>
+        <optgroup label="Per district, per hour">
+          @for (m of hourlyMetrics; track m.key) { <option [value]="m.key" [selected]="m.key === store.metricKey()" [disabled]="!store.hasHourly()">{{ m.label }}</option> }
+        </optgroup>
+      </select>
+    </label>
+
+    <fieldset class="time">
+      <legend>Year <b data-testid="year">{{ periodLabel(store.period()) }}</b></legend>
+      <div class="row">
+        <button type="button" data-testid="play" (click)="store.playing.set(!store.playing())" [disabled]="store.periods().length < 2"
+                [attr.aria-label]="store.playing() ? 'Pause' : 'Play years'">{{ store.playing() ? '❚❚' : '▶' }}</button>
+        <input type="range" data-testid="year-slider" min="0" [max]="Math.max(0, store.periods().length - 1)" step="1"
+               [value]="store.periodIndex()" (input)="store.periodIndex.set(+value($event))" aria-label="Year" />
+      </div>
+      <div class="ticks">
+        @for (p of store.periods(); track p; let i = $index) { <span>{{ i % 2 === 0 ? periodLabel(p) : '·' }}</span> }
+      </div>
+    </fieldset>
+
+    <fieldset class="time" [disabled]="!store.hasHourly()">
+      <legend>Hour <b data-testid="hour">{{ store.hour() }}:00</b></legend>
+      <div class="row">
+        <button type="button" data-testid="play-hour" (click)="store.hourPlaying.set(!store.hourPlaying())"
+                [attr.aria-label]="store.hourPlaying() ? 'Pause' : 'Play hours'">{{ store.hourPlaying() ? '❚❚' : '▶' }}</button>
+        <input type="range" data-testid="hour-slider" min="0" max="23" step="1" [value]="store.hour()" (input)="store.hour.set(+value($event))" aria-label="Hour" />
+      </div>
+      <div class="seg">
+        <button type="button" [class.on]="store.dayType() === 'weekday'" (click)="store.dayType.set('weekday')">Weekday</button>
+        <button type="button" [class.on]="store.dayType() === 'sunday'" (click)="store.dayType.set('sunday')">Sunday</button>
+      </div>
+      @if (!store.hasHourly()) { <small>This run has no hourly results.</small> }
+    </fieldset>
+
+    <fieldset>
+      <legend>Layers</legend>
+      <label class="check"><input type="checkbox" data-testid="dots" [checked]="store.showDots()" (change)="store.showDots.set(!store.showDots())" /> Households as dots</label>
+      <label>Roads
+        <select [value]="store.roads()" (change)="store.roads.set($any(value($event)))">
+          <option value="network">Road network</option>
+          <option value="traffic">Vehicles per day</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+    </fieldset>
+
+    <fieldset class="runs">
+      <legend>Simulation runs</legend>
+      <div class="row wrap">
+        <select [value]="newScenario()" (change)="newScenario.set($any(value($event)))" aria-label="Scenario for a new run">
+          @for (s of scenarioIds; track s) { <option [value]="s" [selected]="s === newScenario()">{{ scenarioLabel[s] }}</option> }
+        </select>
+        <select [value]="newHours()" (change)="newHours.set($any(value($event)))" aria-label="Hourly detail">
+          <option value="off">Years only</option>
+          <option value="sample">Hours, 3 days a month</option>
+          <option value="full">Every hour (slow)</option>
+        </select>
+        <input [value]="newYears()" (input)="newYears.set(value($event))" size="9" aria-label="Years" />
+        <button type="button" data-testid="start-run" (click)="startRun()" [disabled]="starting()">Start run</button>
+      </div>
+      @if (runError()) { <p class="err">{{ runError() }}</p> }
+      <ul data-testid="run-list">
+        @for (r of store.runs.value().slice(0, 8); track r.id) {
+          <li [attr.data-status]="r.status">
+            <span>#{{ r.id }} {{ scenarioLabel[r.scenario] }} · {{ r.years }} · {{ r.hours }}</span>
+            <span class="status">{{ r.status === 'running' ? pct(r.progress) : r.status }}</span>
+            @if (r.status === 'running') { <progress [value]="r.progress" max="1"></progress> }
+          </li>
+        }
+      </ul>
+    </fieldset>
+  </aside>
+
+  <section class="map-wrap">
+    <app-map />
+    <div class="legend">
+      <b>{{ store.metric().label }}</b>
+      @if (store.showDots() && !store.metric().hourly) { <span>Dots: income per person, red = low, green = high. Zoom in to see every household.</span> }
+    </div>
+  </section>
+
+  <aside class="panel" aria-label="Details">
+    <div class="area-head">
+      <h2 data-testid="area-title">{{ areaTitle() }}</h2>
+      @if (store.selectedArea() !== 'Suriname') { <button type="button" (click)="store.selectedArea.set('Suriname')">Whole country</button> }
+    </div>
+    <p class="big" data-testid="area-value">{{ selectedValue() }}</p>
+    <p class="sub">{{ store.metric().label }}, {{ periodLabel(store.period()) }}{{ store.metric().hourly ? ', ' + store.hour() + ':00' : '' }}</p>
+    <dl class="stats">
+      @for (s of stats(); track s[0]) { <dt>{{ s[0] }}</dt><dd>{{ s[1] }}</dd> }
+    </dl>
+
+    <h3>{{ trendTitle() }} by scenario</h3>
+    <app-line-chart [series]="trendSeries()" [xs]="trendXs()" [marker]="periodLabel(store.period())" title="Trend by scenario" />
+    <div class="keys">
+      @for (s of trendSeries(); track s.name) { <span><i [style.background]="s.color"></i>{{ s.name }}</span> }
+    </div>
+
+    @if (store.hasHourly()) {
+      <h3>{{ dayMetric().label }} through the day</h3>
+      <app-line-chart [series]="daySeries()" [xs]="hours.map(String)" [marker]="String(store.hour())" title="Day profile" />
+    }
+
+    <h3>Income per person (SRD / month)</h3>
+    <app-histogram [bins]="store.incomeBins.value()" />
+    <div class="keys"><span><i style="background:#cbd5e1"></i>All households</span><span><i style="background:#dc2626"></i>Poor</span></div>
+
+    <h3>Main earner's sector</h3>
+    <app-bar-chart [data]="sectorBars()" title="Sectors" />
+
+    @if (ranking().length) {
+      <h3>Resorts by {{ store.metric().label.toLowerCase() }}</h3>
+      <ol class="ranking" data-testid="ranking">
+        @for (r of ranking(); track r.id) {
+          <li [class.sel]="r.id === store.selectedArea()"><button type="button" (click)="selectArea(r.id)">{{ r.name }} <small>{{ r.district }}</small></button><span>{{ r.value }}</span></li>
+        }
+      </ol>
+    }
+  </aside>
+</main>

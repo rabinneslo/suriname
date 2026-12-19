@@ -1,0 +1,210 @@
+"""HTTP API for the Suriname simulation: runs, results per period, map layers and live updates (SSE)."""
+from contextlib import asynccontextmanager
+import json
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import StreamingResponse, Response
+from pydantic import BaseModel, Field
+
+from .db import pool, fetch_all, fetch_one
+from .events import broadcaster
+from .validation import SCENARIOS, HOURS, DAY_TYPES, valid_period, valid_years
+
+PERIOD_ORDER = "CASE WHEN period = 'Baseline' THEN '0' ELSE period END"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    pool.open(wait=False)
+    broadcaster.start()
+    yield
+    await broadcaster.stop()
+    pool.close()
+
+
+app = FastAPI(title='Suriname simulation API', version='0.1.0', lifespan=lifespan)
+
+
+@app.get('/api/health')
+def health():
+    row = fetch_one("SELECT (SELECT value FROM app_meta WHERE key = 'seeded') AS seeded, (SELECT count(*) FROM runs) AS runs")
+    return {'ok': True, 'seeded': bool(row and row['seeded']), 'runs': row['runs'] if row else 0}
+
+
+# ------------------------------------------------------------------ runs
+class RunRequest(BaseModel):
+    scenario: str
+    hours: str = 'sample'
+    years: str = '2027-2035'
+    seed: int = Field(1, ge=0, le=1_000_000)
+
+
+RUN_COLS = "id, scenario, label, hours, years, seed, status, progress, message, created_at, started_at, finished_at"
+
+
+@app.get('/api/runs')
+def list_runs():
+    return fetch_all(f'SELECT {RUN_COLS} FROM runs ORDER BY id DESC LIMIT 200')
+
+
+@app.get('/api/runs/{run_id}')
+def get_run(run_id: int):
+    r = fetch_one(f'SELECT {RUN_COLS} FROM runs WHERE id = %s', (run_id,))
+    if not r:
+        raise HTTPException(404, 'run not found')
+    r['periods'] = periods(run_id)
+    return r
+
+
+@app.post('/api/runs', status_code=201)
+def create_run(req: RunRequest):
+    if req.scenario not in SCENARIOS:
+        raise HTTPException(422, f'scenario must be one of {sorted(SCENARIOS)}')
+    if req.hours not in HOURS:
+        raise HTTPException(422, f'hours must be one of {HOURS}')
+    if not valid_years(req.years):
+        raise HTTPException(422, 'years must look like 2027-2035 (within 2027-2035)')
+    with pool.connection() as conn:
+        r = conn.execute(f'INSERT INTO runs (scenario, label, hours, years, seed) VALUES (%s, %s, %s, %s, %s) RETURNING {RUN_COLS}',
+                         (req.scenario, SCENARIOS[req.scenario], req.hours, req.years, req.seed)).fetchone()
+        conn.execute("SELECT pg_notify('run_queued', %s)", (json.dumps({'run_id': r['id']}),))
+        conn.execute("SELECT pg_notify('sim_events', %s)", (json.dumps({'run_id': r['id'], 'kind': 'status', 'status': 'queued'}),))
+    return r
+
+
+@app.get('/api/scenarios')
+def scenarios():
+    """Per scenario the newest run that has results (or is producing them)."""
+    rows = fetch_all(f"""SELECT DISTINCT ON (scenario) {RUN_COLS} FROM runs
+                         WHERE status IN ('done', 'running') AND EXISTS (SELECT 1 FROM area_results a WHERE a.run_id = runs.id)
+                         ORDER BY scenario, (status = 'done') DESC,
+                                  (SELECT count(DISTINCT period) FROM area_results a WHERE a.run_id = runs.id) DESC, id DESC""")
+    order = list(SCENARIOS)
+    return sorted(rows, key=lambda r: order.index(r['scenario']) if r['scenario'] in order else 99)
+
+
+def periods(run_id: int) -> list[str]:
+    found = {r['period'] for r in fetch_all('SELECT DISTINCT period FROM area_results WHERE run_id = %s', (run_id,))}
+    return sorted(found, key=lambda p: (p != 'Baseline', p))
+
+
+@app.get('/api/runs/{run_id}/periods')
+def run_periods(run_id: int):
+    return periods(run_id)
+
+
+def check_period(period: str) -> None:
+    if not valid_period(period):
+        raise HTTPException(422, 'period must be Baseline or a year 2027-2035')
+
+
+@app.get('/api/runs/{run_id}/areas')
+def areas(run_id: int, period: str = 'Baseline'):
+    check_period(period)
+    return fetch_all('SELECT * FROM area_results WHERE run_id = %s AND period = %s ORDER BY level, area_id', (run_id, period))
+
+
+@app.get('/api/runs/{run_id}/sectors')
+def sectors(run_id: int, period: str = 'Baseline', area_id: str = 'Suriname'):
+    check_period(period)
+    return fetch_all('SELECT sector_group, households FROM sector_results WHERE run_id = %s AND period = %s AND area_id = %s',
+                     (run_id, period, area_id))
+
+
+@app.get('/api/runs/{run_id}/income-bins')
+def income_bins(run_id: int, period: str = 'Baseline', area_id: str = 'Suriname'):
+    check_period(period)
+    return fetch_all('SELECT bin_from, households, poor_households FROM income_bins WHERE run_id = %s AND period = %s AND area_id = %s ORDER BY bin_from',
+                     (run_id, period, area_id))
+
+
+@app.get('/api/runs/{run_id}/hourly')
+def hourly(run_id: int, period: str = 'Baseline', day_type: str = 'weekday'):
+    check_period(period)
+    if day_type not in DAY_TYPES:
+        raise HTTPException(422, f'day_type must be one of {DAY_TYPES}')
+    return fetch_all('SELECT * FROM hourly_profile WHERE run_id = %s AND period = %s AND day_type = %s ORDER BY district, hour',
+                     (run_id, period, day_type))
+
+
+@app.get('/api/runs/{run_id}/national')
+def national(run_id: int):
+    return [r['data'] for r in fetch_all('SELECT data FROM national_results WHERE run_id = %s ORDER BY year', (run_id,))]
+
+
+@app.get('/api/trend')
+def trend(area_id: str = 'Suriname', runs: str = Query('', description='comma-separated run ids')):
+    ids = [int(x) for x in runs.split(',') if x.strip().isdigit()][:10]
+    if not ids:
+        return []
+    return fetch_all(f'''SELECT r.scenario, r.label, a.* FROM area_results a JOIN runs r ON r.id = a.run_id
+                         WHERE a.run_id = ANY(%s) AND a.area_id = %s ORDER BY a.run_id, {PERIOD_ORDER}''', (ids, area_id))
+
+
+# ------------------------------------------------------------------ map layers (small; households and roads come as vector tiles)
+def feature_collection(sql: str) -> Response:
+    row = fetch_one(f"""SELECT json_build_object('type', 'FeatureCollection', 'features', coalesce(json_agg(f), '[]'::json)) AS fc
+                        FROM ({sql}) f""")
+    return Response(json.dumps(row['fc']), media_type='application/geo+json', headers={'Cache-Control': 'public, max-age=3600'})
+
+
+@app.get('/api/geo/resorts')
+def geo_resorts():
+    return feature_collection("""SELECT 'Feature' AS type, area_id AS id,
+        json_build_object('area_id', area_id, 'district', district, 'name', name, 'has_households', has_households) AS properties,
+        ST_AsGeoJSON(ST_SimplifyPreserveTopology(geom, 0.0003), 5)::json AS geometry FROM resorts""")
+
+
+@app.get('/api/geo/districts')
+def geo_districts():
+    return feature_collection("""SELECT 'Feature' AS type, json_build_object('district', name) AS properties,
+        ST_AsGeoJSON(ST_SimplifyPreserveTopology(geom, 0.0008), 5)::json AS geometry FROM districts""")
+
+
+@app.get('/api/geo/disputed')
+def geo_disputed():
+    return feature_collection("""SELECT 'Feature' AS type, json_build_object('name', name, 'note', note) AS properties,
+        ST_AsGeoJSON(geom, 5)::json AS geometry FROM disputed""")
+
+
+# ------------------------------------------------------------------ vector tiles (Mapbox Vector Tile, straight from PostGIS)
+TILE_SQL = {
+    # below zoom 13 every n-th household only, so a tile stays small (Paramaribo holds half the country)
+    'households': """
+        WITH b AS (SELECT ST_TileEnvelope(%(z)s, %(x)s, %(y)s) AS env)
+        SELECT ST_AsMVT(t, 'households', 4096, 'geom') AS mvt FROM (
+          SELECT h.hh_id, h.hh_size, (round(h.inc_pc / 250) * 250)::int AS inc_pc, h.poor, h.sector, (round(h.kwh / 25) * 25)::int AS kwh,  -- rounded: small tiles
+                 ST_AsMVTGeom(ST_Transform(h.geom, 3857), b.env, 4096, 16, true) AS geom
+          FROM households h, b
+          WHERE h.geom && ST_Transform(b.env, 4326) AND h.hh_id %% %(every)s = 0) t""",
+    'roads': """
+        WITH b AS (SELECT ST_TileEnvelope(%(z)s, %(x)s, %(y)s) AS env)
+        SELECT ST_AsMVT(t, 'roads', 4096, 'geom') AS mvt FROM (
+          SELECT r.id, r.name, r.class, r.daily_vehicles, r.congestion, r.am_vc_max,
+                 ST_AsMVTGeom(ST_Transform(r.geom, 3857), b.env, 4096, 64, true) AS geom
+          FROM roads r, b
+          WHERE r.geom && ST_Transform(b.env, 4326)
+            AND (%(z)s >= 9 OR r.class IN ('primary', 'secondary', 'trunk', 'motorway'))) t""",
+}
+
+
+def households_every(z: int) -> int:
+    return {12: 2, 11: 4, 10: 8, 9: 16, 8: 32, 7: 64}.get(z, 1 if z >= 13 else 128)
+
+
+@app.get('/api/tiles/{layer}/{z}/{x}/{y}.pbf')
+def tile(layer: str, z: int, x: int, y: int):
+    if layer not in TILE_SQL:
+        raise HTTPException(404, 'unknown layer')
+    if not (0 <= z <= 18 and 0 <= x < 2 ** z and 0 <= y < 2 ** z):
+        raise HTTPException(400, 'tile out of range')
+    row = fetch_one(TILE_SQL[layer], {'z': z, 'x': x, 'y': y, 'every': households_every(z)})
+    return Response(bytes(row['mvt']) if row and row['mvt'] else b'', media_type='application/vnd.mapbox-vector-tile',
+                    headers={'Cache-Control': 'public, max-age=3600'})
+
+
+# ------------------------------------------------------------------ live updates
+@app.get('/api/events')
+async def events():
+    return StreamingResponse(broadcaster.stream(), media_type='text/event-stream',
+                             headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})

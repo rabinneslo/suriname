@@ -1,0 +1,137 @@
+import { ChangeDetectionStrategy, Component, computed, inject, signal, viewChild } from '@angular/core';
+import * as d3 from 'd3';
+import { Store } from './store';
+import { EventsService } from './events.service';
+import { MapView } from './map';
+import { BarChart, Bar } from './charts/bar-chart';
+import { Histogram } from './charts/histogram';
+import { LineChart, Series } from './charts/line-chart';
+import { AREA_METRICS, HOURLY_METRICS, SCENARIO_COLOR, SCENARIO_LABEL, formatValue, hourlyValue, periodLabel, sumHourly } from './metrics';
+import { Run, Scenario } from './models';
+
+@Component({
+  selector: 'app-root',
+  imports: [MapView, BarChart, Histogram, LineChart],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  templateUrl: './app.html',
+  styleUrl: './app.css',
+})
+export class App {
+  protected readonly store = inject(Store);
+  protected readonly events = inject(EventsService);
+  protected readonly mapView = viewChild(MapView);
+
+  protected readonly areaMetrics = AREA_METRICS;
+  protected readonly hourlyMetrics = HOURLY_METRICS;
+  protected readonly scenarioIds: Scenario[] = ['no_oil', 'oil_balanced', 'oil_spend_more'];
+  protected readonly scenarioLabel = SCENARIO_LABEL;
+  protected readonly periodLabel = periodLabel;
+  protected readonly hours = Array.from({ length: 24 }, (_, i) => i);
+  protected readonly Math = Math;
+  protected readonly String = String;
+
+  // new-run form
+  protected readonly newScenario = signal<Scenario>('oil_balanced');
+  protected readonly newHours = signal<Run['hours']>('sample');
+  protected readonly newYears = signal('2027-2035');
+  protected readonly starting = signal(false);
+  protected readonly runError = signal('');
+
+  protected readonly areaTitle = computed(() => {
+    const a = this.store.selectedArea();
+    if (a === 'Suriname') return 'Suriname';
+    const [d, r] = a.split('/');
+    return r ? `${r} (${d})` : d;
+  });
+
+  protected readonly selectedValue = computed(() => {
+    const m = this.store.metric();
+    if (m.hourly) {
+      const row = this.dayRows().find((r) => r.hour === this.store.hour());
+      return formatValue(row ? hourlyValue(row, m.key, this.dayHouseholds()) : null, m);
+    }
+    const row = this.store.areaRow();
+    return formatValue(row ? Number(row[m.key]) : null, m);
+  });
+
+  protected readonly stats = computed(() => {
+    const r = this.store.areaRow();
+    if (!r) return [];
+    const f = (key: string) => formatValue(Number(r[key]), AREA_METRICS.find((m) => m.key === key)!);
+    return [
+      ['Households', r.households.toLocaleString('en-US')],
+      ['People', r.persons?.toLocaleString('en-US') ?? '–'],
+      ['Median income per person', f('median_inc_pp')],
+      ['Households in poverty', f('poverty_pct')],
+      ['Unemployment', f('unemployment_pct')],
+      ['Electricity per household', f('kwh_month')],
+    ];
+  });
+
+  protected readonly sectorBars = computed<Bar[]>(() => this.store.sectors.value().map((s) => ({ label: s.sector_group, value: s.households })));
+
+  protected readonly trendSeries = computed<Series[]>(() => {
+    const m = this.store.metric();
+    const key = m.hourly ? 'median_inc_pp' : m.key;
+    const by = d3.group(this.store.trend.value(), (r) => r.scenario);
+    return [...by].map(([sc, rows]) => ({
+      name: SCENARIO_LABEL[sc] ?? sc,
+      color: SCENARIO_COLOR[sc] ?? '#111827',
+      points: rows.map((r) => ({ x: periodLabel(r.period), y: Number(r[key]) })),
+    }));
+  });
+  protected readonly trendXs = computed(() => [...new Set(this.store.trend.value().map((r) => periodLabel(r.period)))].sort());
+  protected readonly trendTitle = computed(() => (this.store.metric().hourly ? AREA_METRICS[0] : this.store.metric()).label);
+
+  /** hourly rows of the selected district (or the whole country), one per hour */
+  protected readonly dayRows = computed(() => {
+    const d = this.store.selectedDistrict();
+    const rows = this.store.hourly.value();
+    return this.hours.map((h) => {
+      const at = rows.filter((r) => r.hour === h && (!d || r.district === d));
+      return sumHourly(at);
+    }).filter((r) => r !== null);
+  });
+  private readonly dayHouseholds = computed(() => {
+    const d = this.store.selectedDistrict();
+    const areas = this.store.areas.value();
+    return (d ? areas.find((a) => a.level === 'district' && a.district === d) : areas.find((a) => a.level === 'national'))?.households ?? 0;
+  });
+  protected readonly dayMetric = computed(() => (this.store.metric().hourly ? this.store.metric() : HOURLY_METRICS[0]));
+  protected readonly daySeries = computed<Series[]>(() => {
+    const m = this.dayMetric();
+    return [{ name: m.label, color: '#2563eb', points: this.dayRows().map((r) => ({ x: String(r.hour), y: hourlyValue(r, m.key, this.dayHouseholds()) })) }];
+  });
+
+  protected readonly ranking = computed(() => {
+    const m = this.store.metric();
+    if (m.hourly) return [];
+    return this.store.areas.value().filter((a) => a.level === 'resort')
+      .sort((a, b) => Number(b[m.key]) - Number(a[m.key]))
+      .map((a) => ({ id: a.area_id, name: a.resort, district: a.district, value: formatValue(Number(a[m.key]), m) }));
+  });
+
+  constructor() {
+    this.events.connect();
+  }
+
+  protected selectArea(id: string): void {
+    this.store.selectedArea.set(id);
+    if (id !== 'Suriname') this.mapView()?.zoomTo(id);
+  }
+
+  protected async startRun(): Promise<void> {
+    this.starting.set(true);
+    this.runError.set('');
+    try {
+      await this.store.startRun(this.newScenario(), this.newHours(), this.newYears());
+    } catch (e: unknown) {
+      this.runError.set((e as { error?: { detail?: string } })?.error?.detail ?? 'Could not start the run.');
+    } finally {
+      this.starting.set(false);
+    }
+  }
+
+  protected value(e: Event): string { return (e.target as HTMLInputElement | HTMLSelectElement).value; }
+  protected pct(p: number): string { return `${Math.round(100 * p)}%`; }
+}

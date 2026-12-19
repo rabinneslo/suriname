@@ -1,0 +1,61 @@
+import { colorScale, formatValue, hourlyValue, matchExpression, metricByKey, resortColours, sortPeriods, sumHourly, periodLabel } from './metrics';
+import { AreaRow, HourlyRow } from './models';
+
+const hr = (over: Partial<HourlyRow> = {}): HourlyRow => ({
+  period: 'Baseline', day_type: 'weekday', district: 'Para', hour: 8, electricity_mwh: 2, home_asleep: 10, home_awake: 30,
+  travel: 10, work: 30, school: 20, out: 0, away_gold_camp: 0, car_trips: 50, moped_trips: 5, bus_passenger_trips: 3, ...over,
+});
+
+describe('metrics', () => {
+  it('orders periods with the 2026 baseline first', () => {
+    expect(sortPeriods(['2028', 'Baseline', '2027', '2027'])).toEqual(['Baseline', '2027', '2028']);
+    expect(periodLabel('Baseline')).toBe('2026');
+    expect(periodLabel('2030')).toBe('2030');
+  });
+
+  it('computes hourly metrics as shares of people and kW per household', () => {
+    const r = hr();
+    expect(hourlyValue(r, 'h_home', 0)).toBe(40);
+    expect(hourlyValue(r, 'h_work', 0)).toBe(30);
+    expect(hourlyValue(r, 'h_elec', 1000)).toBe(2); // 2 MWh in one hour over 1,000 households = 2 kW each
+    expect(hourlyValue(r, 'h_elec', 0)).toBe(0);
+    expect(hourlyValue(r, 'h_cars', 0)).toBe(50);
+  });
+
+  it('adds district rows up to a national row', () => {
+    const s = sumHourly([hr(), hr({ district: 'Wanica', work: 70, car_trips: 10 })])!;
+    expect(s.district).toBe('Suriname');
+    expect(s.work).toBe(100);
+    expect(s.car_trips).toBe(60);
+    expect(sumHourly([])).toBeNull();
+  });
+
+  it('formats values with units', () => {
+    expect(formatValue(17.123, metricByKey('poverty_pct'))).toBe('17.1%');
+    expect(formatValue(12345, metricByKey('median_inc_pp'))).toBe('12,345 SRD / month');
+    expect(formatValue(null, metricByKey('median_inc_pp'))).toBe('–');
+    expect(metricByKey('nope').key).toBe('median_inc_pp');
+  });
+
+  it('colours low and high values differently and handles flat or empty data', () => {
+    const s = colorScale([1, 2, 3, 4, 5, 6, 7, 100], metricByKey('median_inc_pp'));
+    expect(s(1)).not.toBe(s(100));
+    expect(colorScale([], metricByKey('poverty_pct'))(3)).toBe('#d1d5db');
+    const flat = colorScale([5, 5], metricByKey('poverty_pct'));
+    expect(flat(5)).toBe(flat(5));
+  });
+
+  it('builds a MapLibre match expression per resort', () => {
+    const rows = [
+      { level: 'resort', area_id: 'Para/Zanderij', median_inc_pp: 5000 },
+      { level: 'resort', area_id: 'Para/Bigi Poika', median_inc_pp: 9000 },
+      { level: 'national', area_id: 'Suriname', median_inc_pp: 7000 },
+    ] as unknown as AreaRow[];
+    const colours = resortColours(rows, metricByKey('median_inc_pp'));
+    expect([...colours.keys()]).toEqual(['Para/Zanderij', 'Para/Bigi Poika']);
+    const e = matchExpression('area_id', colours);
+    expect(e.slice(0, 3)).toEqual(['match', ['get', 'area_id'], 'Para/Zanderij']);
+    expect(e.at(-1)).toBe('#e5e7eb');
+    expect(matchExpression('area_id', new Map())).toEqual(['literal', '#e5e7eb']);
+  });
+});

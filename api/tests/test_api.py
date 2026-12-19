@@ -1,0 +1,82 @@
+"""API tests against a real PostgreSQL (set DATABASE_URL; the compose 'db' service works). Skipped without one."""
+import os
+import json
+import pytest
+
+pytestmark = pytest.mark.skipif(not os.environ.get('DATABASE_URL'), reason='needs DATABASE_URL')
+
+
+@pytest.fixture(scope='module')
+def client():
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.db import pool
+    with TestClient(app) as c:
+        with pool.connection() as conn:
+            run = conn.execute("INSERT INTO runs (scenario, label, status, progress) VALUES ('no_oil', 'test run', 'done', 1) RETURNING id").fetchone()['id']
+            for p, inc in (('Baseline', 9000), ('2027', 9100)):
+                conn.execute("""INSERT INTO area_results (run_id, period, level, area_id, district, resort, households, median_inc_pp, poverty_pct)
+                                VALUES (%s, %s, 'national', 'Suriname', '', '', 100, %s, 18.5)""", (run, p, inc))
+            conn.execute("INSERT INTO sector_results VALUES (%s, 'Baseline', 'Suriname', 'Oil', 3)", (run,))
+            conn.execute("INSERT INTO income_bins VALUES (%s, 'Baseline', 'Suriname', 0, 10, 10), (%s, 'Baseline', 'Suriname', 2000, 20, 5)", (run, run))
+            conn.execute("""INSERT INTO hourly_profile (run_id, period, day_type, district, hour, electricity_mwh, car_trips)
+                            VALUES (%s, 'Baseline', 'weekday', 'Para', 7, 3.5, 120)""", (run,))
+        c.run_id = run
+        yield c
+        with pool.connection() as conn:
+            conn.execute('DELETE FROM runs WHERE id = %s OR label = %s', (run, 'api-test'))
+
+
+def test_health(client):
+    r = client.get('/api/health')
+    assert r.status_code == 200 and r.json()['ok'] is True
+
+
+def test_run_periods_are_ordered_with_baseline_first(client):
+    r = client.get(f'/api/runs/{client.run_id}')
+    assert r.status_code == 200
+    assert r.json()['periods'] == ['Baseline', '2027']
+
+
+def test_areas_by_period(client):
+    rows = client.get(f'/api/runs/{client.run_id}/areas', params={'period': '2027'}).json()
+    assert [r['median_inc_pp'] for r in rows] == [9100]
+
+
+def test_bad_period_is_rejected(client):
+    assert client.get(f'/api/runs/{client.run_id}/areas', params={'period': '1999'}).status_code == 422
+
+
+def test_sectors_bins_hourly(client):
+    assert client.get(f'/api/runs/{client.run_id}/sectors').json() == [{'sector_group': 'Oil', 'households': 3}]
+    bins = client.get(f'/api/runs/{client.run_id}/income-bins').json()
+    assert [b['bin_from'] for b in bins] == [0, 2000]
+    h = client.get(f'/api/runs/{client.run_id}/hourly', params={'day_type': 'weekday'}).json()
+    assert h[0]['car_trips'] == 120
+    assert client.get(f'/api/runs/{client.run_id}/hourly', params={'day_type': 'monday'}).status_code == 422
+
+
+def test_trend_across_runs(client):
+    rows = client.get('/api/trend', params={'area_id': 'Suriname', 'runs': str(client.run_id)}).json()
+    assert [r['period'] for r in rows] == ['Baseline', '2027']
+
+
+def test_create_run_validates_and_queues(client):
+    assert client.post('/api/runs', json={'scenario': 'mars'}).status_code == 422
+    assert client.post('/api/runs', json={'scenario': 'no_oil', 'years': '2020-2030'}).status_code == 422
+    r = client.post('/api/runs', json={'scenario': 'no_oil', 'hours': 'off', 'years': '2027-2028'})
+    assert r.status_code == 201 and r.json()['status'] == 'queued'
+    from app.db import pool
+    with pool.connection() as conn:   # don't let a running worker pick up the test run
+        conn.execute("UPDATE runs SET label = 'api-test', status = 'failed' WHERE id = %s", (r.json()['id'],))
+
+
+def test_unknown_run_404(client):
+    assert client.get('/api/runs/99999999').status_code == 404
+
+
+def test_vector_tiles(client):
+    r = client.get('/api/tiles/households/8/89/124.pbf')
+    assert r.status_code == 200 and r.headers['content-type'] == 'application/vnd.mapbox-vector-tile'
+    assert client.get('/api/tiles/nope/1/0/0.pbf').status_code == 404
+    assert client.get('/api/tiles/roads/2/9/0.pbf').status_code == 400

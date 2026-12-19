@@ -1,3 +1,71 @@
 # Suriname household simulation
 
-Agent-based simulation of Suriname's households. See the app-stack pull request.
+An agent-based model of Suriname's 171,715 households (Census 2024) and what oil money from 2028 does to incomes,
+poverty, jobs, electricity and traffic, with a live map.
+
+```
+browser (Angular 22 + MapLibre + D3)
+   │  /api/*  REST, GeoJSON, vector tiles        /api/events  Server-Sent Events
+   ▼
+web (nginx) ──► api (FastAPI) ──► db (PostgreSQL 17 + PostGIS)
+                     ▲  LISTEN sim_events            ▲  results per year / hour
+                     └──────────── NOTIFY ───────────┤
+                                            worker (Python: Polars + numba)
+                                            builds the population, seeds the map,
+                                            runs queued scenarios year by year
+```
+
+* **db**: borders (OCHA COD admin-2), roads (OpenStreetMap), one row per household, runs and their results.
+* **worker**: on an empty database it builds the synthetic population (about 2 minutes, deterministic), loads it and
+  queues the three default scenarios. It then takes runs from the queue (`FOR UPDATE SKIP LOCKED`), runs `sim/sim.py`,
+  and stores every finished year as soon as the model reports it, with a `NOTIFY` so the browser updates live.
+  The model stays in Python for now; the hourly loop is a candidate for a Rust rewrite once the rules are stable.
+  The worker is its own service with a fixed contract (runs table in, result tables + notifications out), so it can be
+  swapped without touching the API or the app.
+* **api**: runs, results per period, trends across scenarios, GeoJSON borders, Mapbox vector tiles of households and
+  roads straight from PostGIS (`ST_AsMVT`), and `/api/events` for live updates.
+* **web**: map coloured by resort (per year) or district (per hour), year bar and hour bar with play, trend per scenario,
+  day profile, income histogram, sectors, resort ranking, and a form to start new runs.
+
+## Run it
+
+```bash
+cp .env.example .env            # optional: change ports or the default runs
+docker compose up -d --build
+open http://localhost:8080
+```
+
+The first start builds the population and then simulates three scenarios (2027-2035, hours sampled 3 days a month);
+the map shows each year as it is finished. `docker compose logs -f worker` shows progress.
+Start more runs from the app (or `POST /api/runs {"scenario": "oil_balanced", "hours": "full", "years": "2027-2035"}`).
+`docker compose down -v` wipes the database and starts over.
+
+Behind a TLS-inspecting proxy, copy `docker-compose.override.example.yml` to `docker-compose.override.yml` and point it at
+the proxy's CA certificate.
+
+## Tests
+
+```bash
+docker compose up -d db                                          # tests use a real PostGIS
+export DATABASE_URL=postgresql://sim:sim@localhost:5432/sim
+(cd worker && pip install -r requirements-dev.txt && pytest -q)  # transform + queue + storage
+(cd api && pip install -r requirements-dev.txt && pytest -q)     # validation + endpoints + tiles
+(cd web && npm ci && npm run test:unit)                          # Vitest: metrics, store, live events, charts, app
+docker compose up -d --build && (cd web && npx playwright install chromium && npm run e2e)   # end-to-end
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs all of these on every pull request.
+
+## Layout
+
+| folder | what |
+| --- | --- |
+| `population/` | synthetic population builder (census tables, OSM buildings, COD borders) |
+| `sim/sim.py` | the yearly economy + hourly activity model (`--progress` streams finished years as JSON lines) |
+| `worker/` | seeding, run queue, storing results |
+| `api/` | FastAPI app |
+| `db/init/` | database schema |
+| `web/` | Angular app, unit tests (`src/**/*.spec.ts`) and Playwright tests (`e2e/`) |
+| `data/` | static map layers (major roads with traffic volumes, disputed Tigri area) |
+
+Model assumptions (oil revenue path, wages, trip rates) are guesses documented in `sim/sim.py` and the project's design doc.
