@@ -81,9 +81,9 @@ export class App {
   protected readonly shownTab = computed(() => (this.tabs().some((t) => t.key === this.tab()) ? this.tab() : 'overview'));
   protected readonly activeRunCount = computed(() => this.store.activeRuns().length);
 
-  protected setWeather(w: Weather): void {
-    this.store.weather.set(w);
-    if (w !== 'dry') { this.tab.set('traffic'); this.showDetails.set(true); }
+  protected setWeather(w: 'auto' | Weather): void {
+    this.store.weatherChoice.set(w);
+    if (w === 'rain') { this.tab.set('traffic'); this.showDetails.set(true); }
   }
 
   protected setBike(b: BikeLevel): void {

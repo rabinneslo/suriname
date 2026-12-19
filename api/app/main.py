@@ -144,6 +144,57 @@ def hourly(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', mon
     return hourly_rows(run_id, period, day_type, month, '*')
 
 
+@app.get('/api/runs/{run_id}/day')
+def day(run_id: int, date: str = Query(..., pattern=r'^20\d\d-\d\d-\d\d$')):
+    """One real date, hour by hour per district. A date the run simulated comes as it was; otherwise the simulated
+    day of the same month and kind (weekday, Saturday, Sunday or holiday) stands in, and without day results the
+    month's average weekday or Sunday. `source` says which."""
+    import datetime as dt
+    try:
+        d = dt.date.fromisoformat(date)
+    except ValueError:
+        raise HTTPException(422, 'date must be YYYY-MM-DD')
+    kind = calendar_day_type(d)
+    period = 'Baseline' if d.year == 2026 else str(d.year)
+    cols = '''district, hour, day_type, electricity_mwh, solar_mwh, grid_mwh, battery_mwh, home_asleep, home_awake, travel,
+              work, school, "out", away_gold_camp, car_trips, moped_trips, bus_passenger_trips'''
+    rows = fetch_all(f'SELECT {cols} FROM hourly_day WHERE run_id = %s AND date = %s ORDER BY district, hour', (run_id, d))
+    if rows:
+        return {'date': date, 'day_type': kind, 'period': period, 'source': 'simulated', 'simulated_date': date, 'rows': rows}
+    alt = fetch_one('''SELECT date FROM hourly_day WHERE run_id = %s AND date >= %s AND date < %s AND day_type = %s
+                       ORDER BY abs(date - %s) LIMIT 1''',
+                    (run_id, d.replace(day=1), (d.replace(day=28) + dt.timedelta(days=4)).replace(day=1), kind, d))
+    if alt:
+        rows = fetch_all(f'SELECT {cols} FROM hourly_day WHERE run_id = %s AND date = %s ORDER BY district, hour', (run_id, alt['date']))
+        return {'date': date, 'day_type': kind, 'period': period, 'source': 'same kind of day this month',
+                'simulated_date': alt['date'].isoformat(), 'rows': rows}
+    if not valid_period(period):
+        raise HTTPException(404, 'no results for that year')
+    rows = hourly_rows(run_id, period, 'weekday' if kind in ('weekday', 'saturday') else 'sunday', d.month, '*')
+    if not rows:
+        raise HTTPException(404, 'this run has no hourly results for that date')
+    return {'date': date, 'day_type': kind, 'period': period, 'source': 'average day of the month', 'simulated_date': None, 'rows': rows}
+
+
+def easter(y: int):
+    import datetime as dt
+    a = y % 19; b, c = divmod(y, 100); d, e = divmod(b, 4); g = (8 * b + 13) // 25
+    h = (19 * a + b - d - g + 15) % 30; j, k = divmod(c, 4); m = (a + 11 * h) // 319
+    r = (2 * e + 2 * j - k - h + m + 32) % 7; n = (h - m + r + 90) // 25; p = (h - m + r + n + 19) % 32
+    return dt.date(y, n, p)
+
+
+def calendar_day_type(d) -> str:
+    """the same rule as sim.py: public holidays (fixed dates and around Easter) count as Sundays"""
+    import datetime as dt
+    e = easter(d.year)
+    hol = {dt.date(d.year, m_, dd) for m_, dd in ((1, 1), (2, 25), (5, 1), (7, 1), (8, 9), (10, 10), (11, 25), (12, 25), (12, 26))}
+    hol |= {e - dt.timedelta(2), e + dt.timedelta(1)}
+    if d.weekday() == 6 or d in hol:
+        return 'sunday'
+    return 'saturday' if d.weekday() == 5 else 'weekday'
+
+
 def hourly_rows(run_id: int, period: str, day_type: str, month: int, cols: str) -> list[dict]:
     sql = f'SELECT {cols} FROM hourly_profile WHERE run_id = %s AND period = %s AND day_type = %s AND month = %s ORDER BY district, hour'
     rows = fetch_all(sql, (run_id, period, day_type, month))

@@ -3,8 +3,8 @@
 Runs as its own service (docker compose: `traffic`): every 30 seconds it looks for finished runs whose traffic is not in
 traffic_cache yet and computes it on several processes, newest run first:
 1. the whole-year average day (month 0), weekday and Sunday, for every year, and the year's petrol (fuel_cache)
-2. then every month (1-12), weekday and Sunday
-Rain and cycle paths are computed when someone first asks for them (then stored too).
+2. then every month (1-12), weekday and Sunday, dry and on a heavy-rain day (the timeline puts rain days on dates)
+Cycle paths are computed when someone first asks for them (then stored too).
 """
 from __future__ import annotations
 import multiprocessing as mp
@@ -37,27 +37,27 @@ def job(key: tuple) -> tuple:
     v = version()
     if _net is None or v != _version:
         _net, _version = build_network(), v
-    run_id, period, month, day_type = key
+    run_id, period, month, day_type, weather = key
     t0 = time.time()
     if day_type == 'fuel':
         fuel_for(_net, v, run_id, period)
     else:
-        compute(_net, v, run_id, period, day_type, 'none', month, 'dry')
+        compute(_net, v, run_id, period, day_type, 'none', month, weather)
     return key, round(time.time() - t0, 1)
 
 
 def missing() -> list[tuple]:
     v = version()
-    have = {(r['run_id'], r['period'], r['month'], r['day_type']) for r in fetch_all(
-        "SELECT run_id, period, month, day_type FROM traffic_cache WHERE weather = 'dry' AND bike = 'none' AND data_version = %s", (v,))}
+    have = {(r['run_id'], r['period'], r['month'], r['day_type'], r['weather']) for r in fetch_all(
+        "SELECT run_id, period, month, day_type, weather FROM traffic_cache WHERE bike = 'none' AND data_version = %s", (v,))}
     fuel = {(r['run_id'], r['period']) for r in fetch_all('SELECT run_id, period FROM fuel_cache WHERE data_version = %s', (v,))}
     rows = fetch_all("""SELECT DISTINCT h.run_id, h.period, h.month, h.day_type FROM hourly_profile h JOIN runs r ON r.id = h.run_id
                         WHERE r.status = 'done' AND h.day_type IN ('weekday', 'sunday')""")
-    todo = [(r['run_id'], r['period'], r['month'], r['day_type']) for r in rows
-            if (r['run_id'], r['period'], r['month'], r['day_type']) not in have]
-    todo += [(r, p, 0, 'fuel') for r, p in {(x['run_id'], x['period']) for x in rows} if (r, p) not in fuel]
-    # newest run first; within a run the year averages (month 0) and petrol before the months
-    return sorted(todo, key=lambda k: (-k[0], k[2] != 0, k[3] != 'fuel', k[2], k[1], k[3]))
+    todo = [(r['run_id'], r['period'], r['month'], r['day_type'], w) for r in rows for w in ('dry', 'rain')
+            if (r['month'] or w == 'dry') and (r['run_id'], r['period'], r['month'], r['day_type'], w) not in have]
+    todo += [(r, p, 0, 'fuel', 'dry') for r, p in {(x['run_id'], x['period']) for x in rows} if (r, p) not in fuel]
+    # newest run first; within a run the year averages (month 0) and petrol, then the months dry, then the rain days
+    return sorted(todo, key=lambda k: (-k[0], k[2] != 0, k[3] != 'fuel', k[4] != 'dry', k[2], k[1], k[3]))
 
 
 def main() -> None:

@@ -11,7 +11,7 @@ import traceback
 
 from . import config
 from .db import connect, notify
-from .transform import (AREA_COLS, BIN_COLS, SECTOR_COLS, HOURLY_COLS, parse_progress_line, parse_years,
+from .transform import (AREA_COLS, BIN_COLS, SECTOR_COLS, HOURLY_COLS, DAY_COLS, parse_progress_line, parse_years,
                         progress_fraction, rows, hourly_rows, solar_rows)
 
 
@@ -41,6 +41,11 @@ def store_line(cur, run_id: int, d: dict) -> str | None:
     if kind == 'hourly':
         cur.executemany(f"INSERT INTO hourly_profile (run_id, {', '.join(HOURLY_COLS)}) VALUES ({', '.join(['%s'] * (len(HOURLY_COLS) + 1))}) ON CONFLICT DO NOTHING",
                         hourly_rows(d.get('rows', []), d['period'], run_id))
+        return None
+    if kind == 'days':
+        with cur.copy(f"COPY hourly_day (run_id, {', '.join(DAY_COLS)}) FROM STDIN") as cp:
+            for r in d.get('rows', []):
+                cp.write_row((run_id, *[r.get(c) for c in DAY_COLS]))
         return None
     if kind == 'solar':
         cur.executemany('INSERT INTO run_solar (run_id, hh_id, year) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING',

@@ -79,6 +79,28 @@ WEEKEND_WORK = {'Sat': dict(retail=0.7, hospitality=0.7, transport=0.5, other_se
 ATTEND = 0.92                                                     # weekday share of workers at work. GUESS (traffic model)
 SCHOOL_ENROL = 0.92; SCHOOL_HOURS = (7, 13)                       # GUESS; school year Oct-Jul, holiday Aug-Sep
 SCHOOL_HOLIDAY_MONTHS = {8, 9}
+
+
+def easter(y):
+    a = y % 19; b, c = divmod(y, 100); d, e = divmod(b, 4); g = (8 * b + 13) // 25
+    h = (19 * a + b - d - g + 15) % 30; j, k = divmod(c, 4); m = (a + 11 * h) // 319
+    r = (2 * e + 2 * j - k - h + m + 32) % 7; n = (h - m + r + 90) // 25; p = (h - m + r + n + 19) % 32
+    return dt.date(y, n, p)
+
+
+def holidays(y):
+    """public holidays that fall on a fixed date or follow Easter (New Year, Day of Liberation and Innovation, Good
+    Friday, Easter Monday, Labour Day, Keti Koti, Indigenous People's Day, Day of the Maroons, Independence Day,
+    Christmas). Holi, Eid and Divali follow other calendars and are left out for now."""
+    e = easter(y)
+    return {dt.date(y, 1, 1), dt.date(y, 2, 25), e - dt.timedelta(2), e + dt.timedelta(1), dt.date(y, 5, 1), dt.date(y, 7, 1),
+            dt.date(y, 8, 9), dt.date(y, 10, 10), dt.date(y, 11, 25), dt.date(y, 12, 25), dt.date(y, 12, 26)}
+
+
+def day_type(d):
+    """weekday, saturday or sunday; a public holiday counts as a Sunday"""
+    if d.weekday() == 6 or d in holidays(d.year): return 'sunday'
+    return 'saturday' if d.weekday() == 5 else 'weekday'
 ERRAND_P = dict(worker=0.3, other=0.45)                           # GUESS share making a shopping/errand trip a day
 SSG_AWAY = 0.75                                                   # small-scale gold workers away at the camps. GUESS
 # electricity (kW) GUESS, then scaled per household to its yearly kWh
@@ -286,7 +308,7 @@ class Hourly:
     def day(self, date, scale, hw, hdist, pdist, pw, kwp=None, cloud=1.0, bat=None):
         """One day for every person via the compiled kernel -> household kWh that day (use, from grid, to grid),
         district x hour tallies."""
-        st = self.st; wd = date.weekday(); dtype = 0 if wd < 5 else (1 if wd == 5 else 2)
+        st = self.st; dtype = {'weekday': 0, 'saturday': 1, 'sunday': 2}[day_type(date)]
         ND = len(DISTRICTS)
         hh_kw = np.zeros(nH); dist_kw = np.zeros((ND, 24)); dist_act = np.zeros((ND, 24, 7)); dist_trips = np.zeros((ND, 24, 4))
         hh_imp = np.zeros(nH); hh_exp = np.zeros(nH); dist_grid = np.zeros((ND, 24)); dist_solar = np.zeros((ND, 24))
@@ -335,7 +357,7 @@ def run_hourly(HL, st, year, mode, hh_dist_code, w):
         r = HL.day(d, scale, w, hh_dist_code, pdist, pw, st['kwp'], P.cloud_factor(crng), st['bat'])
         imp += wt * r['hh_imp']; exp += wt * r['hh_exp']; gen += wt * st['kwp'] * r['sol'].sum(); wsum += wt
         imp0 += wt * r['hh_imp0']; exp0 += wt * r['hh_exp0']
-        dtyp = 'weekday' if d.weekday() < 5 else 'saturday' if d.weekday() == 5 else 'sunday'
+        dtyp = day_type(d)
         c = {'year': np.full(ND * 24, year), 'date': [d] * (ND * 24), 'hour': hr, 'day_type': [dtyp] * (ND * 24),
              'days_represented': np.full(ND * 24, wt), 'district': dn, 'electricity_mwh': r['kw'].ravel() / 1000,
              'solar_mwh': r['solar'].ravel() / 1000, 'grid_mwh': r['grid'].ravel() / 1000, 'battery_mwh': r['bat'].ravel() / 1000}
@@ -584,6 +606,10 @@ def run(key, sc, base_income_path, want_hours=True):
         t0 = time.time(); hr_, mon, sysh = run_hourly(HL, st, year, A.hours, np.array([DISTRICTS.index(d) for d in district]), w)
         hourly.append(hr_)
         print(f'  {key} {year} hourly ({A.hours}) {time.time() - t0:.0f}s', flush=True)
+        if want_hours:   # every simulated date, hour and district (all 365 days with --hours full): the timeline's real days
+            cols = ['date', 'hour', 'day_type', 'district', 'electricity_mwh', 'solar_mwh', 'grid_mwh', 'battery_mwh'] + ACTS + ['car_trips', 'moped_trips', 'bus_passenger_trips']
+            days = hr_.select(cols).with_columns(pl.col('date').cast(pl.Utf8), pl.col(pl.Float64).round(1))
+            emit({'scenario': key, 'kind': 'days', 'period': 'Baseline' if year == 2026 else str(year), 'rows': days.to_dicts()})
         nonres = P.NONRES_SALES_GWH_2026 * (1 + P.NONRES_GROWTH) ** (year - 2026)
         g = P.grid_summary(sysh)
         effects = {d: P.price_effect(kwh, mon['imp'], mon['exp'], mon['gen'], w, ongrid, nonres, d, kwp=kwp) for d in P.TARIFF_DESIGNS}

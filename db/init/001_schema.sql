@@ -171,3 +171,13 @@ CREATE TABLE IF NOT EXISTS fuel_cache (
   period text NOT NULL, data_version text NOT NULL, data jsonb NOT NULL,
   PRIMARY KEY (run_id, period)
 );
+
+-- every simulated day, hour and district (with --hours full all 365 days a year; with sample 3 a month): the app's
+-- timeline shows real dates; a date that was not simulated takes the simulated day of its month and kind
+CREATE TABLE IF NOT EXISTS hourly_day (
+  run_id int NOT NULL REFERENCES runs ON DELETE CASCADE,
+  date date NOT NULL, hour smallint NOT NULL, day_type text NOT NULL, district text NOT NULL,
+  electricity_mwh real, solar_mwh real, grid_mwh real, battery_mwh real, home_asleep real, home_awake real, travel real,
+  work real, school real, "out" real, away_gold_camp real, car_trips real, moped_trips real, bus_passenger_trips real,
+  PRIMARY KEY (run_id, date, district, hour)
+);
