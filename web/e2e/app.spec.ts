@@ -136,26 +136,27 @@ test.describe('Suriname simulation app', () => {
     await expect(page.getByTestId('tab-overview')).toHaveAttribute('aria-selected', 'true');
   });
 
-  test('playing a day a second time needs no new results from the server', async ({ page }) => {
+  test('a day seen a second time needs no new results from the server', async ({ page }) => {
     test.setTimeout(180_000);
     const asked: string[] = [];
     page.on('request', (r) => { if (/\/api\/runs\/\d+\/(traffic|trips|day|areas)\?/.test(r.url())) asked.push(r.url()); });
     await page.goto('/');
     await expect(page.getByTestId('step-hour')).toBeEnabled({ timeout: 60_000 });
-    await page.getByTestId('speed').getByRole('button', { name: 'Fast' }).click();
     const slider = page.getByTestId('timeline');
     const label = page.getByTestId('time-label');
     const start = 8760 + 30 * 24 + 6;             // Sun 31 Jan 2027, 06:00
-    const playUntil = async (text: string) => {
-      await page.getByTestId('play').click();
-      await expect(label).toContainText(text, { timeout: 90_000 });
-      await page.getByTestId('play').click();
+    // a day hour by hour on the timeline, waiting for each hour's jams (they may still be computed the first time)
+    const walk = async () => {
+      for (let h = 0; h <= 24; h++) {
+        await slider.fill(String(start + h));
+        await expect(label).toContainText(`· ${(6 + h) % 24}:00`);
+        await expect(page.getByTestId('jams')).toContainText(`at ${(6 + h) % 24}:00`, { timeout: 60_000 });
+      }
     };
-    await slider.fill(String(start));
-    await playUntil('1 Feb 2027 · 6:00');          // a day, hour by hour
+    await page.getByTestId('tab-traffic').click();
+    await walk();
     const firstDay = asked.length;
-    await slider.fill(String(start));
-    await playUntil('1 Feb 2027 · 6:00');          // the same day again
+    await walk();                                   // the same day again: everything comes from the app's cache
     expect(firstDay).toBeGreaterThan(20);
     expect(asked.length - firstDay).toBeLessThan(3);
   });
