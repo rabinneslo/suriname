@@ -27,8 +27,8 @@
     <fieldset class="time">
       <legend>Year <b data-testid="year">{{ periodLabel(store.period()) }}</b></legend>
       <div class="row">
-        <button type="button" data-testid="play" (click)="store.playing.set(!store.playing())" [disabled]="store.periods().length < 2"
-                [attr.aria-label]="store.playing() ? 'Pause' : 'Play years'">{{ store.playing() ? '❚❚' : '▶' }}</button>
+        <button type="button" data-testid="play" (click)="store.play.set(store.play() === 'years' ? 'off' : 'years')" [disabled]="store.periods().length < 2"
+                [attr.aria-label]="store.play() === 'years' ? 'Pause' : 'Play the years, each day hour by hour'">{{ store.play() === 'years' ? '❚❚' : '▶' }}</button>
         <input type="range" data-testid="year-slider" min="0" [max]="Math.max(0, store.periods().length - 1)" step="1"
                [value]="store.periodIndex()" (input)="store.periodIndex.set(+value($event))" aria-label="Year" />
       </div>
@@ -40,8 +40,8 @@
     <fieldset class="time" [disabled]="!store.hasHourly()">
       <legend>Hour <b data-testid="hour">{{ store.hour() }}:00</b></legend>
       <div class="row">
-        <button type="button" data-testid="play-hour" (click)="store.hourPlaying.set(!store.hourPlaying())"
-                [attr.aria-label]="store.hourPlaying() ? 'Pause' : 'Play hours'">{{ store.hourPlaying() ? '❚❚' : '▶' }}</button>
+        <button type="button" data-testid="play-hour" (click)="store.play.set(store.play() === 'day' ? 'off' : 'day')"
+                [attr.aria-label]="store.play() === 'day' ? 'Pause' : 'Play the hours of this year'">{{ store.play() === 'day' ? '❚❚' : '▶' }}</button>
         <input type="range" data-testid="hour-slider" min="0" max="23" step="1" [value]="store.hour()" (input)="store.hour.set(+value($event))" aria-label="Hour" />
       </div>
       <div class="seg">
@@ -50,6 +50,9 @@
       </div>
       @if (!store.hasHourly()) { <small>This run has no hourly results.</small> }
     </fieldset>
+    @if (store.play() !== 'off') {
+      <small class="clock" data-testid="clock">{{ store.play() === 'years' ? 'Playing every year, hour by hour: ' : 'Playing the day of ' }}{{ periodLabel(store.period()) }}, {{ store.hour() }}:00</small>
+    }
     <div class="seg speed" data-testid="speed" aria-label="Playback speed">
       <span>Speed</span>
       <button type="button" [class.on]="store.speed() === 'slow'" (click)="store.speed.set('slow')">Slow</button>

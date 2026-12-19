@@ -40,8 +40,11 @@ export class Store {
   readonly destKinds = signal<string[]>(DEST_KINDS.map((k) => k.key));
   /** scenario: separated cycle paths (some car and moped trips switch to a bike) */
   readonly bike = signal<BikeLevel>('none');
-  readonly playing = signal(false);
-  readonly hourPlaying = signal(false);
+  /**
+   * one clock for the hour and year bars: 'day' loops the hours of the chosen year; 'years' runs through each year's
+   * day hour by hour and then moves on to the next year (years only, when the run has no hourly results)
+   */
+  readonly play = signal<'off' | 'day' | 'years'>('off');
   /** playback speed of the hour and year bars */
   readonly speed = signal<'slow' | 'normal' | 'fast'>('normal');
 
@@ -130,7 +133,6 @@ export class Store {
   });
 
   private timer?: ReturnType<typeof setInterval>;
-  private hourTimer?: ReturnType<typeof setInterval>;
 
   constructor() {
     // keep the year when switching scenario; clamp when a run has fewer periods
@@ -142,13 +144,21 @@ export class Store {
     // a new speed restarts the timer
     effect(() => {
       clearInterval(this.timer);
-      if (this.playing()) this.timer = setInterval(() => this.stepPeriod(), YEAR_MS[this.speed()]);
-    });
-    effect(() => {
-      clearInterval(this.hourTimer);
-      if (this.hourPlaying()) this.hourTimer = setInterval(() => this.hour.update((h) => (h + 1) % 24), HOUR_MS[this.speed()]);
+      const mode = this.play();
+      if (mode === 'off') return;
+      const hourly = this.hasHourly();
+      this.timer = setInterval(() => this.tick(), mode === 'years' && !hourly ? YEAR_MS[this.speed()] : HOUR_MS[this.speed()]);
     });
     this.events.on((e) => this.onEvent(e));
+  }
+
+  /** one step of the clock: the next hour, and after 23:00 the next year when playing years */
+  tick(): void {
+    const mode = untracked(this.play);
+    if (mode === 'years' && !untracked(this.hasHourly)) { this.stepPeriod(); return; }
+    const next = (untracked(this.hour) + 1) % 24;
+    this.hour.set(next);
+    if (next === 0 && mode === 'years') this.stepPeriod();
   }
 
   stepPeriod(): void {

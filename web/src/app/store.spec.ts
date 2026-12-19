@@ -69,3 +69,26 @@ describe('Store', () => {
     expect((await p).id).toBe(9);
   });
 });
+
+describe('Store clock', () => {
+  it('plays the hours of a day, then the next year', () => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    const s = TestBed.inject(Store);
+    let steps = 0;
+    s.stepPeriod = () => { steps++; };
+    Object.defineProperty(s, 'hasHourly', { value: () => true });
+    s.play.set('years');
+    s.hour.set(22);
+    s.tick();
+    expect(s.hour()).toBe(23);
+    expect(steps).toBe(0);
+    s.tick();
+    expect(s.hour()).toBe(0);
+    expect(steps).toBe(1);
+    s.play.set('day');
+    s.hour.set(23);
+    s.tick();
+    expect(s.hour()).toBe(0);
+    expect(steps).toBe(1);   // the day loops within the year
+  });
+});

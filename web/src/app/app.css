@@ -72,3 +72,4 @@ h3 { font-size: 13px; margin: 14px 0 4px; }
 .legend .scale { display: flex; align-items: center; flex-wrap: wrap; }
 .legend .scale i { display: inline-block; width: 16px; height: 10px; }
 .legend .scale small { margin-left: 6px; color: #4b5563; }
+.clock { display: block; font-size: 11px; color: #1d4ed8; margin: 2px 0; }
