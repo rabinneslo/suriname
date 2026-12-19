@@ -83,15 +83,20 @@ export class MapView implements OnDestroy {
         ? ['interpolate', ['linear'], ['coalesce', ['get', 'daily_vehicles'], 0], 0, 0.6, 30000, 5]
         : ['interpolate', ['linear'], ['zoom'], 6, 0.7, 12, 2]) as never);
     });
-    // satellite photos: hide the grey land fill and make the area colours see-through
+    // background photo or street map; the colour layers turn see-through over it
     effect(() => {
-      const sat = this.store.satellite();
+      const base = this.store.basemap();
       if (!this.ready() || !this.map) return;
       const map = this.map;
-      map.setLayoutProperty('satellite', 'visibility', sat ? 'visible' : 'none');
-      map.setLayoutProperty('land', 'visibility', sat ? 'none' : 'visible');
-      for (const id of ['resort-fill', 'district-fill']) map.setPaintProperty(id, 'fill-opacity', sat ? 0.3 : 0.85);
-      map.setPaintProperty('disputed-fill', 'fill-opacity', sat ? 0.1 : 0.25);
+      map.setLayoutProperty('satellite', 'visibility', base === 'satellite' ? 'visible' : 'none');
+      map.setLayoutProperty('streets', 'visibility', base === 'streets' ? 'visible' : 'none');
+      map.setLayoutProperty('land', 'visibility', base === 'none' ? 'visible' : 'none');
+      const op = base === 'none' ? 0.85 : 0.35;
+      map.setPaintProperty('resort-fill', 'fill-opacity', op);
+      map.setPaintProperty('district-fill', 'fill-opacity', op);
+      map.setPaintProperty('houses', 'circle-color', base === 'satellite' ? 'rgba(255,255,255,0)' : '#ffffff');
+      map.setPaintProperty('houses', 'circle-stroke-color', base === 'satellite' ? '#facc15' : '#6b7280');
+      map.setPaintProperty('houses', 'circle-stroke-width', base === 'satellite' ? 1.2 : 0.8);
     });
     effect(() => {
       const houses = this.store.showHouses() && !this.store.showDots();
@@ -136,7 +141,7 @@ export class MapView implements OnDestroy {
       map = new ml.Map({
         container: this.box().nativeElement,
         bounds: SURINAME_BOUNDS,
-        maxZoom: 17,
+        maxZoom: 20,
         attributionControl: { compact: true, customAttribution: 'Borders: OCHA COD-AB · Roads, buildings: © OpenStreetMap contributors' },
         style: {
           version: 8,
@@ -144,19 +149,25 @@ export class MapView implements OnDestroy {
             resorts: { type: 'geojson', data: `${origin}/api/geo/resorts`, promoteId: 'area_id' },
             districts: { type: 'geojson', data: `${origin}/api/geo/districts` },
             disputed: { type: 'geojson', data: `${origin}/api/geo/disputed` },
+            roads: { type: 'vector', tiles: [`${origin}/api/tiles/roads/{z}/{x}/{y}.pbf`], minzoom: 4, maxzoom: 14 },
             satellite: {
               type: 'raster', tileSize: 256, maxzoom: 19,
               tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
-              attribution: 'Imagery: Esri, Maxar, Earthstar Geographics, and the GIS User Community',
+              attribution: 'Satellite: Esri, Maxar, Earthstar Geographics',
             },
-            roads: { type: 'vector', tiles: [`${origin}/api/tiles/roads/{z}/{x}/{y}.pbf`], minzoom: 4, maxzoom: 14 },
+            streets: {
+              type: 'raster', tileSize: 256, maxzoom: 19,
+              tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+              attribution: '© OpenStreetMap contributors',
+            },
             vehicles: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
-            households: { type: 'vector', tiles: [`${origin}/api/tiles/households/{z}/{x}/{y}.pbf`], minzoom: 5, maxzoom: 14 },
+            households: { type: 'vector', tiles: [`${origin}/api/tiles/households/{z}/{x}/{y}.pbf`], minzoom: 5, maxzoom: 15 },
           },
           layers: [
             { id: 'background', type: 'background', paint: { 'background-color': '#dbeafe' } },
-            { id: 'satellite', type: 'raster', source: 'satellite', layout: { visibility: 'none' } },
             { id: 'land', type: 'fill', source: 'resorts', paint: { 'fill-color': '#f3f4f6' } },
+            { id: 'satellite', type: 'raster', source: 'satellite', layout: { visibility: 'none' } },
+            { id: 'streets', type: 'raster', source: 'streets', layout: { visibility: 'none' } },
             { id: 'resort-fill', type: 'fill', source: 'resorts', paint: { 'fill-color': '#e5e7eb', 'fill-opacity': 0.85 } },
             { id: 'district-fill', type: 'fill', source: 'districts', layout: { visibility: 'none' }, paint: { 'fill-color': '#e5e7eb', 'fill-opacity': 0.85 } },
             { id: 'disputed-fill', type: 'fill', source: 'disputed', paint: { 'fill-color': '#9ca3af', 'fill-opacity': 0.25 } },
@@ -175,22 +186,27 @@ export class MapView implements OnDestroy {
             {
               id: 'houses', type: 'circle', source: 'households', 'source-layer': 'households', minzoom: 13,
               paint: {
-                'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, 1.6, 17, 4.5],
+                'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, 1.6, 16, 2.6, 18, 8.4, 20, 33],
                 'circle-color': '#ffffff', 'circle-stroke-color': '#6b7280', 'circle-stroke-width': 0.8,
               },
             },
             {
               id: 'vehicles', type: 'circle', source: 'vehicles',
               paint: {
-                'circle-radius': ['interpolate', ['linear'], ['zoom'], 6, ['match', ['get', 'k'], 'car', 1.4, 1], 14, ['match', ['get', 'k'], 'car', 4, 'moped', 3, 2.5]],
+                // true size when zoomed in (car ~4.5 m, moped ~2 m, person ~1 m; a house ~10 m), never smaller than a visible dot
+                'circle-radius': ['interpolate', ['linear'], ['zoom'],
+                  6, ['match', ['get', 'k'], 'car', 1.2, 0.9],
+                  16, ['match', ['get', 'k'], 'car', 1.2, 'moped', 1, 0.9],
+                  18, ['match', ['get', 'k'], 'car', 3.7, 'moped', 1.7, 1.2],
+                  20, ['match', ['get', 'k'], 'car', 15, 'moped', 7, 4]],
                 'circle-color': ['match', ['get', 'k'], 'car', '#1d4ed8', 'moped', '#ea580c', '#16a34a'],
-                'circle-stroke-color': '#ffffff', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 10, 0, 13, 0.6],
+                'circle-stroke-color': '#ffffff', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 10, 0, 15, 0.4],
               },
             },
             {
               id: 'encounters', type: 'circle', source: 'vehicles', filter: ['==', ['get', 'c'], 1], minzoom: 13,
               paint: {
-                'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 3, 16, 8],
+                'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, 3, 16, 5, 18, 8, 20, 20],
                 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#dc2626', 'circle-stroke-width': 1, 'circle-stroke-opacity': 0.8,
               },
             },

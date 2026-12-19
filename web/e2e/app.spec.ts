@@ -79,6 +79,8 @@ test.describe('Suriname simulation app', () => {
     await expect(page.getByTestId('traffic-stats')).toHaveCount(0);
     await page.evaluate(() => (window as unknown as { __map: M }).__map.jumpTo({ center: [-55.175, 5.835], zoom: 15 }));
     expect(await page.evaluate(() => (window as unknown as { __map: M }).__map.getLayoutProperty('houses', 'visibility'))).toBe('visible');
+    await page.getByTestId('basemap').selectOption('satellite');
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __map: M }).__map.getLayoutProperty('satellite', 'visibility'))).toBe('visible');
   });
 
   test('a new run shows up and reports progress live', async ({ page }) => {
