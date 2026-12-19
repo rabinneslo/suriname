@@ -1,0 +1,350 @@
+<header class="top">
+  <h1>Suriname household simulation</h1>
+  <span class="live" [class.on]="events.connected()" data-testid="live">{{ events.connected() ? 'Live' : 'Offline' }}</span>
+</header>
+
+<main class="layout">
+  <aside class="controls" aria-label="Controls">
+    <label>Scenario
+      <select data-testid="scenario" [value]="store.scenario()" (change)="store.scenario.set($any(value($event)))">
+        @for (s of scenarioIds; track s) {
+          <option [value]="s" [selected]="s === store.scenario()" [disabled]="!store.scenarios.value().some(r => r.scenario === s)">{{ scenarioLabel[s] }}</option>
+        }
+      </select>
+    </label>
+
+    <label>Colour the map by
+      <select data-testid="metric" [value]="store.metricKey()" (change)="store.metricKey.set(value($event))">
+        <optgroup label="Per resort, per year">
+          @for (m of areaMetrics; track m.key) { <option [value]="m.key" [selected]="m.key === store.metricKey()">{{ m.label }}</option> }
+        </optgroup>
+        <optgroup label="Per district, per hour">
+          @for (m of hourlyMetrics; track m.key) { <option [value]="m.key" [selected]="m.key === store.metricKey()" [disabled]="!store.hasHourly()">{{ m.label }}</option> }
+        </optgroup>
+      </select>
+    </label>
+
+    <fieldset class="time">
+      <legend>Year <b data-testid="year">{{ periodLabel(store.period()) }}</b></legend>
+      <div class="row">
+        <button type="button" data-testid="play" (click)="store.play.set(store.play() === 'years' ? 'off' : 'years')" [disabled]="store.periods().length < 2"
+                [attr.aria-label]="store.play() === 'years' ? 'Pause' : 'Play the years, each day hour by hour'">{{ store.play() === 'years' ? '❚❚' : '▶' }}</button>
+        <input type="range" data-testid="year-slider" min="0" [max]="Math.max(0, store.periods().length - 1)" step="1"
+               [value]="store.periodIndex()" (input)="store.periodIndex.set(+value($event))" aria-label="Year" />
+      </div>
+      <div class="ticks">
+        @for (p of store.periods(); track p; let i = $index) { <span>{{ i % 2 === 0 ? periodLabel(p) : '·' }}</span> }
+      </div>
+    </fieldset>
+
+    <fieldset class="time" [disabled]="!store.hasHourly()">
+      <legend>Hour <b data-testid="hour">{{ store.hour() }}:00</b></legend>
+      <div class="row">
+        <button type="button" data-testid="play-hour" (click)="store.play.set(store.play() === 'day' ? 'off' : 'day')"
+                [attr.aria-label]="store.play() === 'day' ? 'Pause' : 'Play the hours of this year'">{{ store.play() === 'day' ? '❚❚' : '▶' }}</button>
+        <input type="range" data-testid="hour-slider" min="0" max="23" step="1" [value]="store.hour()" (input)="store.hour.set(+value($event))" aria-label="Hour" />
+      </div>
+      <div class="seg">
+        <button type="button" [class.on]="store.dayType() === 'weekday'" (click)="store.dayType.set('weekday')">Weekday</button>
+        <button type="button" [class.on]="store.dayType() === 'sunday'" (click)="store.dayType.set('sunday')">Sunday</button>
+      </div>
+      @if (!store.hasHourly()) { <small>This run has no hourly results.</small> }
+    </fieldset>
+    @if (store.play() !== 'off') {
+      <small class="clock" data-testid="clock">{{ store.play() === 'years' ? 'Playing every year, hour by hour: ' : 'Playing the day of ' }}{{ periodLabel(store.period()) }}, {{ store.hour() }}:00{{ store.catchingUp() ? ' · loading this hour…' : '' }}</small>
+    }
+    <div class="seg speed" data-testid="speed" aria-label="Playback speed">
+      <span>Speed</span>
+      <button type="button" [class.on]="store.speed() === 'slow'" (click)="store.speed.set('slow')">Slow</button>
+      <button type="button" [class.on]="store.speed() === 'normal'" (click)="store.speed.set('normal')">Normal</button>
+      <button type="button" [class.on]="store.speed() === 'fast'" (click)="store.speed.set('fast')">Fast</button>
+    </div>
+
+    <fieldset>
+      <legend>Layers</legend>
+      <label class="check"><input type="checkbox" data-testid="dots" [checked]="store.showDots()" (change)="store.showDots.set(!store.showDots())" /> Households as dots</label>
+      <label class="check"><input type="checkbox" data-testid="solar" [checked]="store.showSolar()" (change)="store.showSolar.set(!store.showSolar())" /> Rooftop solar (yellow)</label>
+      <label class="check"><input type="checkbox" data-testid="houses" [checked]="store.showHouses()" (change)="store.showHouses.set(!store.showHouses())" /> Houses (zoom in)</label>
+      <label class="check"><input type="checkbox" data-testid="vehicles" [checked]="store.showVehicles()" (change)="store.showVehicles.set(!store.showVehicles())" /> Traffic: cars, mopeds, people</label>
+      @if (store.showVehicles()) {
+        <label>Cars start
+          <select data-testid="car-mode" (change)="store.carMode.set($any(value($event)))">
+            <option value="day" [selected]="store.carMode() === 'day'">Every car, all day (zoom in; click one)</option>
+            <option value="homes" [selected]="store.carMode() === 'homes'">At homes of households with a car (sample)</option>
+            <option value="roads" [selected]="store.carMode() === 'roads'">Spread over the roads (traffic volumes)</option>
+          </select>
+        </label>
+      }
+      <label>Cycle paths (scenario)
+        <select data-testid="bike" (change)="store.bike.set($any(value($event)))" [disabled]="!store.hasHourly()">
+          @for (b of bikeLevels; track b.key) { <option [value]="b.key" [selected]="b.key === store.bike()">{{ b.label }}</option> }
+        </select>
+      </label>
+      <label>Gold mining &amp; mercury (scenario)
+        <select data-testid="gold" (change)="setGold($any(value($event)))">
+          @for (g of goldPolicies; track g.key) { <option [value]="g.key" [selected]="g.key === store.goldPolicy()">{{ g.label }}</option> }
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" data-testid="destinations" [checked]="store.showDestinations()" (change)="store.showDestinations.set(!store.showDestinations())" /> Schools, hospitals, offices, shops, ports, mines</label>
+      @if (store.showDestinations()) {
+        <div class="kinds" data-testid="dest-kinds">
+          @for (k of destKinds; track k.key) {
+            <button type="button" [class.on]="store.destKinds().includes(k.key)" (click)="toggleKind(k.key)" [style.border-color]="k.color" [attr.aria-pressed]="store.destKinds().includes(k.key)">{{ k.icon }} {{ k.label }}</button>
+          }
+        </div>
+      }
+      <label>Background
+        <select data-testid="basemap" (change)="store.basemap.set($any(value($event)))">
+          <option value="none" [selected]="store.basemap() === 'none'">Plain</option>
+          <option value="satellite" [selected]="store.basemap() === 'satellite'">Satellite photo</option>
+          <option value="streets" [selected]="store.basemap() === 'streets'">OpenStreetMap</option>
+        </select>
+      </label>
+      <label>Roads
+        <select data-testid="roads" [value]="store.roads()" (change)="store.roads.set($any(value($event)))">
+          <option value="jams" [disabled]="!store.hasHourly()">Busy roads and jams this hour</option>
+          <option value="network">Road network</option>
+          <option value="traffic">Vehicles per day</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+    </fieldset>
+
+    <fieldset class="runs">
+      <legend>Simulation runs</legend>
+      <div class="row wrap">
+        <select [value]="newScenario()" (change)="newScenario.set($any(value($event)))" aria-label="Scenario for a new run">
+          @for (s of scenarioIds; track s) { <option [value]="s" [selected]="s === newScenario()">{{ scenarioLabel[s] }}</option> }
+        </select>
+        <select [value]="newHours()" (change)="newHours.set($any(value($event)))" aria-label="Hourly detail">
+          <option value="off">Years only</option>
+          <option value="sample">Hours, 3 days a month</option>
+          <option value="full">Every hour (slow)</option>
+        </select>
+        <input [value]="newYears()" (input)="newYears.set(value($event))" size="9" aria-label="Years" />
+        <button type="button" data-testid="start-run" (click)="startRun()" [disabled]="starting()">Start run</button>
+      </div>
+      @if (runError()) { <p class="err">{{ runError() }}</p> }
+      <ul data-testid="run-list">
+        @for (r of store.runs.value().slice(0, 8); track r.id) {
+          <li [attr.data-status]="r.status">
+            <span>#{{ r.id }} {{ scenarioLabel[r.scenario] }} · {{ r.years }} · {{ r.hours }}</span>
+            <span class="status">{{ r.status === 'running' ? pct(r.progress) : r.status }}</span>
+            @if (r.status === 'running') { <progress [value]="r.progress" max="1"></progress> }
+          </li>
+        }
+      </ul>
+    </fieldset>
+  </aside>
+
+  <section class="map-wrap">
+    <app-map />
+    <div class="legend">
+      <b>{{ store.metric().label }}{{ store.metric().hourly ? ' at ' + store.hour() + ':00' : ', ' + periodLabel(store.period()) }}</b>
+      @if (scaleKey().length > 1) {
+        <span class="scale" data-testid="color-scale">
+          @for (c of scaleKey(); track $index) { <i [style.background]="c.color" [title]="c.label"></i> }
+          <small>{{ scaleKey()[0].label }} … {{ scaleKey()[scaleKey().length - 1].label }}+ · same colours {{ store.metric().hourly ? 'all day' : 'every year' }}</small>
+        </span>
+      }
+      @if (store.showVehicles() && store.trafficStats(); as t) {
+        <span class="traffic" data-testid="traffic-stats">
+          @if (t.day; as d) {
+            <i class="dot car"></i><span data-testid="cars-driving">{{ d.driving | number }}</span> cars driving <i class="dot parked"></i>{{ d.parked | number }} parked at work, school or shops
+            · every car one to one{{ d.shown < d.total ? ' (' + (d.shown | number) + ' of ' + (d.total | number) + ' cars in view; zoom in for all)' : '' }} · click a car or house
+          } @else if (t.tripsHour !== undefined) {
+            <i class="dot car"></i><span data-testid="trips-hour">{{ t.tripsHour.toLocaleString('en-US') }}</span> car trips from homes nearby this hour (1 car ≈ {{ t.tripPerDot | number: '1.0-0' }}){{ store.carMode() === 'day' ? ' · zoom in to see every car' : '' }}
+          } @else {
+            <i class="dot car"></i>{{ t.cars.toLocaleString('en-US') }} cars
+          }
+          <i class="dot moped"></i>{{ t.mopeds.toLocaleString('en-US') }} mopeds
+          <i class="dot walk"></i>{{ t.walkers.toLocaleString('en-US') }} on foot or bike
+          · 1 dot ≈ {{ t.perDot }} · at {{ store.hour() }}:00
+        </span>
+        <span><i class="ring"></i>Red ring (zoomed in): a car within 15 m of someone on a moped, bike or foot. Cars pass or meet such people about {{ (t.passings / 1e6).toFixed(1) }} million times this hour. Mixed traffic slows cars from {{ t.speedFree.toFixed(0) }} to {{ t.speedMixed.toFixed(0) }} km/h on average.</span>
+      }
+      @if (store.showSolar() && solarRun()) { <span><i class="dot sun"></i>household with rooftop solar ({{ store.national.value().at(-1)?.solar_households?.toLocaleString('en-US') }} by {{ store.national.value().at(-1)?.year }})</span> }
+      @if (store.roads() === 'jams' && store.trafficNow()) {
+        <span data-testid="jam-legend"><i class="line" style="background:#4ade80"></i>free <i class="line" style="background:#facc15"></i>moderate <i class="line" style="background:#f97316"></i>busy <i class="line" style="background:#dc2626"></i>jam <i class="line" style="background:#7f1d1d"></i>heavy jam (vehicles against road capacity, {{ store.hour() }}:00)</span>
+      }
+      @if (store.bike() !== 'none') { <span><i class="line" style="background:repeating-linear-gradient(90deg,#15803d 0 5px,transparent 5px 8px)"></i>cycle path (scenario)</span> }
+      @if (store.metricKey() === 'hg_high_pct') { <span>Mercury: share of people with high levels (hair over 2 µg/g), from river fish near gold mining. Mostly Maroon and Indigenous villages in the interior.</span> }
+      @if (store.showDestinations()) { <span>Icons: schools, hospitals, offices, shops, ports and mines (OpenStreetMap). The soft disc around one grows with the people there this hour.</span> }
+      @if (store.showHouses()) { <span><i class="house car"></i>house of a household with a car <i class="house"></i>without (zoom in)</span> }
+      @if (store.showDots() && !store.metric().hourly) { <span>Dots: income per person, red = low, green = high. Zoom in to see every household.</span> }
+    </div>
+  </section>
+
+  <aside class="panel" aria-label="Details">
+    @if (store.selectedHh() !== null) {
+      <section class="hh" data-testid="household">
+        <div class="area-head">
+          <h2>Household #{{ store.selectedHh() }}</h2>
+          <button type="button" (click)="store.selectedHh.set(null)">Close</button>
+        </div>
+        @if (store.householdDay.hasValue() && store.householdDay.value(); as d) {
+          <p class="sub">{{ d.household.area_id.replace('/', ' · ') }}</p>
+          <dl class="stats">
+            <dt>People</dt><dd>{{ d.household.hh_size }}</dd>
+            <dt>Income per person</dt><dd>{{ d.household.inc_pc | number: '1.0-0' }} SRD / month{{ d.household.poor ? ' (poor)' : '' }}</dd>
+            <dt>Main earner works in</dt><dd>{{ d.household.sector_label }}</dd>
+            <dt>Cars · moped</dt><dd>{{ d.household.n_car }} · {{ d.household.has_moped ? 'yes' : 'no' }}</dd>
+          </dl>
+          <h3>Where they go</h3>
+          <ul class="dests">
+            @for (p of purposeOrder; track p) {
+              @if (d.destinations[p]; as x) { <li><b>{{ purposeLabel[p] }}</b> {{ x.name || x.kind }} <small>{{ x.km }} km</small></li> }
+            }
+          </ul>
+          <h3>Their {{ store.dayType() === 'sunday' ? 'Sunday' : 'weekday' }}{{ d.cars.length ? '' : ': no car' }}</h3>
+          @for (c of d.cars; track c.car) {
+            <p class="car-day"><b>Car {{ c.car }}</b>
+              @for (l of carLines(c); track $index) { <br />{{ l }} }
+            </p>
+          }
+        } @else {
+          <p class="sub">Loading…</p>
+        }
+      </section>
+    }
+    <div class="area-head">
+      <h2 data-testid="area-title">{{ areaTitle() }}</h2>
+      @if (store.selectedArea() !== 'Suriname') { <button type="button" (click)="store.selectedArea.set('Suriname')">Whole country</button> }
+    </div>
+    <p class="big" data-testid="area-value">{{ selectedValue() }}</p>
+    <p class="sub">{{ store.metric().label }}, {{ periodLabel(store.period()) }}{{ store.metric().hourly ? ', ' + store.hour() + ':00' : '' }}</p>
+    <dl class="stats">
+      @for (s of stats(); track s[0]) { <dt>{{ s[0] }}</dt><dd>{{ s[1] }}</dd> }
+    </dl>
+
+    @if (store.trafficNow(); as t) {
+      <section class="jams" data-testid="jams">
+        <h3>Traffic jams at {{ t.hour }}:00 ({{ store.dayType() }}){{ t.bike ? ', with cycle paths' : '' }}</h3>
+        <p class="big"><span data-testid="jam-km">{{ t.jam_km | number: '1.0-1' }}</span> km <small>of road in a jam</small></p>
+        <p class="sub">{{ t.busy_km | number: '1.0-1' }} km busy (over 80% of capacity) · {{ t.delay_hours | number: '1.0-0' }} hours lost in traffic this hour</p>
+        <app-line-chart [series]="jamSeries()" [xs]="hours.map(String)" [marker]="String(store.hour())" title="Kilometres of jammed and busy road through the day" />
+        <div class="keys"><span><i style="background:#dc2626"></i>km in a jam</span><span><i style="background:#f97316"></i>km busy</span>@if (t.today) {<span><i style="background:#9ca3af"></i>km in a jam without cycle paths</span>}</div>
+        @if (t.top.length) {
+          <ol class="ranking" data-testid="jam-roads">
+            @for (r of t.top; track r.name) {
+              <li><button type="button" (click)="mapView()?.flyTo(r.lon, r.lat)">{{ r.name }} <small>{{ r.class }}</small></button>
+                <span>{{ r.jam_km > 0 ? (r.jam_km | number: '1.1-1') + ' km jam' : 'busy' }} · {{ r.max_vc * 100 | number: '1.0-0' }}%</span></li>
+            }
+          </ol>
+        }
+        @if (t.bike && t.today; as today) {
+          <div class="bike" data-testid="bike-effect">
+            <h3>{{ t.bike.label }}</h3>
+            <p><b>{{ t.bike.car_trips_to_bike | number }}</b> car trips and <b>{{ t.bike.moped_trips_to_bike | number }}</b> moped trips a day move to the bike
+              ({{ 100 * t.bike.car_trips_to_bike / t.bike.car_trips_today | number: '1.0-1' }}% of car trips).</p>
+            <dl class="stats">
+              <dt>Jam at {{ t.hour }}:00</dt><dd>{{ t.jam_km | number: '1.0-1' }} km <small>(today {{ today.jam_km | number: '1.0-1' }})</small></dd>
+              <dt>Hours lost in traffic, whole day</dt><dd>{{ sumDelay(t.hours) | number: '1.0-0' }} <small>(today {{ sumDelay(today.hours) | number: '1.0-0' }})</small></dd>
+              <dt>New cyclists</dt><dd>{{ t.bike.new_cyclists | number }}</dd>
+              <dt>Cycling each</dt><dd>{{ t.bike.km_per_cyclist }} km a day, {{ t.bike.minutes_per_week }} min a week</dd>
+              <dt>Risk of dying early, for them</dt><dd>−{{ t.bike.mortality_risk_lower_pct }}%</dd>
+              <dt>Early deaths prevented</dt><dd>≈ {{ t.bike.deaths_prevented_year | number: '1.0-0' }} a year</dd>
+              <dt>Fuel saved</dt><dd>{{ t.bike.fuel_saved_litres_year / 1e6 | number: '1.1-1' }} million litres a year</dd>
+              <dt>CO₂ saved</dt><dd>{{ t.bike.co2_saved_tonnes_year | number }} tonnes a year</dd>
+            </dl>
+            <p class="note">Who switches depends on trip length and how much of the route has a cycle path (guesses from cities that built them; heat and rain lower it). Health: WHO HEAT, 100 min cycling a week = 10% lower risk of dying early. Fewer cars also means cleaner air and fewer crashes between cars and people on two wheels; those are not counted here.</p>
+          </div>
+        }
+        <p class="note">Every household with a car or moped drives to its own workplace, school, shop, clinic or office; v/c = vehicles an hour against what the road can carry. Lorries, buses and taxis are a 20% guess.</p>
+      </section>
+    } @else if (store.hasHourly() && store.traffic.isLoading()) {
+      <p class="sub" data-testid="jams-loading">Loading every household's trips onto the roads (about 10 seconds the first time)…</p>
+    }
+
+    @if (store.goldPolicy() !== 'off' && store.gold.value(); as g) {
+      <section class="gold" data-testid="gold-panel">
+        <h3>Small-scale gold and mercury, {{ g.year }}: {{ g.label }}</h3>
+        <p class="note">{{ g.note }}</p>
+        @if (goldToday(); as t) {
+          <p class="big"><span data-testid="gold-mercury">{{ g.now.mercury_t | number: '1.0-1' }}</span> t <small>of mercury released this year{{ g.policy !== 'none' ? ' (today ' + (t.mercury_t | number: '1.0-1') + ' t)' : '' }}</small></p>
+          <p class="sub">{{ g.now.mercury_air_t | number: '1.0-1' }} t into the air, {{ g.now.mercury_water_soil_t | number: '1.0-1' }} t into soil, creeks and rivers · {{ g.now.mercury_kg_per_kg_gold }} kg per kg of gold</p>
+          <app-line-chart [series]="mercurySeries()" [xs]="goldXs()" [marker]="String(g.year)" title="Mercury released by small-scale gold, tonnes a year" />
+          @if (g.policy !== 'none') { <div class="keys"><span><i style="background:#9ca3af"></i>today</span><span><i style="background:#16a34a"></i>{{ g.label }}</span></div> }
+
+          <h3>Miners and gold</h3>
+          <dl class="stats">
+            <dt>Small-scale miners</dt><dd>{{ g.now.workers | number }} <small>(census finds {{ g.now.workers_census_households + g.now.workers_census_camps | number }}; {{ g.now.workers_not_in_census | number }} not counted, many foreign)</small></dd>
+            <dt>Gold produced</dt><dd>{{ g.now.gold_t | number: '1.1-1' }} t, worth SRD {{ g.now.gold_value_srd_bn | number: '1.0-0' }} bn</dd>
+            <dt>Miners' pay</dt><dd>SRD {{ g.now.miners_pay_srd_bn | number: '1.1-1' }} bn a year</dd>
+          </dl>
+
+          <h3>Environment</h3>
+          <dl class="stats">
+            <dt>Forest cleared this year</dt><dd>{{ g.now.forest_cleared_ha_year | number }} ha <small>({{ g.now.forest_co2_kt | number }} kt CO₂)</small></dd>
+            <dt>Forest cleared since the start</dt><dd>{{ g.now.forest_cleared_ha_total | number }} ha</dd>
+            <dt>Muddy rivers (turbidity)</dt><dd>{{ g.now.turbidity_idx | number: '1.0-0' }} <small>(2026 = 100)</small></dd>
+            <dt>Mercury in river fish</dt><dd>{{ g.now.fish_mercury_idx | number: '1.0-0' }} <small>(2026 = 100; fish follow the river slowly)</small></dd>
+          </dl>
+          <app-line-chart [series]="fishSeries()" [xs]="goldXs()" [marker]="String(g.year)" title="Mercury in river fish, 2026 = 100" />
+
+          <h3>Health</h3>
+          <dl class="stats">
+            <dt>People in villages that eat river fish</dt><dd>{{ g.now.people_exposed | number }}</dd>
+            <dt>With high mercury (hair &gt; 2 µg/g)</dt><dd>{{ g.now.people_high_mercury | number }} <small>({{ g.now.high_mercury_pct }}%; today {{ t.people_high_mercury | number }})</small></dd>
+            <dt>Babies born to highly exposed mothers</dt><dd>{{ g.now.births_high_mercury | number }} a year</dd>
+            <dt>IQ points lost by those children</dt><dd>{{ g.now.iq_points_lost | number }} <small>(SRD {{ g.now.future_earnings_lost_srd_m | number: '1.0-0' }} m of future earnings)</small></dd>
+            <dt>People needing care</dt><dd>{{ g.now.people_needing_care | number }} <small>(of whom {{ g.now.miners_needing_care | number }} miners)</small></dd>
+            <dt>Health-care cost</dt><dd>SRD {{ g.now.health_cost_srd_m | number: '1.0-0' }} m a year</dd>
+          </dl>
+
+          <h3>Government budget</h3>
+          <dl class="stats" data-testid="gold-budget">
+            <dt>Royalties from small-scale gold</dt><dd>SRD {{ g.now.royalty_srd_bn | number: '1.2-2' }} bn <small>(today {{ t.royalty_srd_bn | number: '1.2-2' }}; all royalties 2026: {{ g.royalties_all_2026_srd_bn }} bn)</small></dd>
+            <dt>Gold that pays royalty</dt><dd>{{ g.now.recorded_share_pct }}%</dd>
+            <dt>Health care paid by government</dt><dd>− SRD {{ g.now.gov_health_cost_srd_m | number: '1.0-0' }} m</dd>
+            <dt>Cost of the policy</dt><dd>− SRD {{ g.now.policy_cost_srd_bn | number: '1.2-2' }} bn</dd>
+            <dt>Net for the budget</dt><dd><b>SRD {{ g.now.budget_net_srd_bn | number: '1.2-2' }} bn</b>@if (g.policy !== 'none') { <small> ({{ g.now.budget_net_srd_bn - t.budget_net_srd_bn >= 0 ? '+' : '' }}{{ g.now.budget_net_srd_bn - t.budget_net_srd_bn | number: '1.2-2' }} bn against today)</small> }</dd>
+          </dl>
+          <app-line-chart [series]="budgetSeries()" [xs]="goldXs()" [marker]="String(g.year)" title="Net for the budget: royalties minus health care and policy cost, SRD bn" />
+        }
+        <details class="note"><summary>Assumptions</summary><ul>@for (a of g.assumptions; track a) { <li>{{ a }}</li> }</ul></details>
+      </section>
+    }
+
+    <h3>{{ trendTitle() }} by scenario</h3>
+    <app-line-chart [series]="trendSeries()" [xs]="trendXs()" [marker]="periodLabel(store.period())" title="Trend by scenario" />
+    <div class="keys">
+      @for (s of trendSeries(); track s.name) { <span><i [style.background]="s.color"></i>{{ s.name }}</span> }
+    </div>
+
+    @if (store.hasHourly()) {
+      <h3>{{ dayMetric().label }} through the day</h3>
+      <app-line-chart [series]="daySeries()" [xs]="hours.map(String)" [marker]="String(store.hour())" title="Day profile" />
+    }
+
+    @if (peakSeries().length) {
+      <h3 data-testid="power-title">Electricity: peak demand and rooftop solar (MW)</h3>
+      <app-line-chart [series]="peakSeries()" [xs]="powerYears()" [marker]="periodLabel(store.period())" title="Peak demand by year" />
+      <div class="keys">
+        @for (s of peakSeries(); track s.name) { <span><i [style.background]="s.color"></i>{{ s.name }}</span> }
+      </div>
+      @if (verdict()) { <p class="verdict" data-testid="solar-verdict">{{ verdict() }}</p> }
+      <dl class="stats" data-testid="power-stats">
+        @for (s of powerStats(); track s[0]) { <dt>{{ s[0] }}</dt><dd>{{ s[1] }}</dd> }
+        @for (s of priceStats(); track s[0]) { <dt>{{ s[0] }}</dt><dd>{{ s[1] }}</dd> }
+      </dl>
+      <p class="note">Whole country, {{ periodLabel(store.period()) }}. Peak demand at the power plants: households (this simulation, calibrated to EBS sales) plus business use and losses (assumed). Prices compare the same households with and without their panels. Assumptions: sim/power.py.</p>
+    }
+
+    <h3>Income per person (SRD / month)</h3>
+    <app-histogram [bins]="store.incomeBins.value()" />
+    <div class="keys"><span><i style="background:#cbd5e1"></i>All households</span><span><i style="background:#dc2626"></i>Poor</span></div>
+
+    <h3>Main earner's sector</h3>
+    <app-bar-chart [data]="sectorBars()" title="Sectors" />
+
+    @if (ranking().length) {
+      <h3>Resorts by {{ store.metric().label.toLowerCase() }}</h3>
+      <ol class="ranking" data-testid="ranking">
+        @for (r of ranking(); track r.id) {
+          <li [class.sel]="r.id === store.selectedArea()"><button type="button" (click)="selectArea(r.id)">{{ r.name }} <small>{{ r.district }}</small></button><span>{{ r.value }}</span></li>
+        }
+      </ol>
+    }
+  </aside>
+</main>

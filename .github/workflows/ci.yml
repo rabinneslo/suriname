@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push: { branches: [main] }
+  pull_request:
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgis/postgis:17-3.5
+        env: { POSTGRES_USER: sim, POSTGRES_PASSWORD: sim, POSTGRES_DB: sim }
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U sim" --health-interval 3s --health-retries 30
+    env:
+      DATABASE_URL: postgresql://sim:sim@localhost:5432/sim
+    steps:
+      # actions/checkout cannot fetch SHA-256 repositories yet, so check out with plain git
+      - name: Checkout (SHA-256 repository)
+        env: { TOKEN: "${{ github.token }}" }
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 1 origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.13' }
+      - uses: actions/setup-node@v5
+        with: { node-version: '24', cache: npm, cache-dependency-path: web/package-lock.json }
+      - name: Database schema
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/init/001_schema.sql
+      - name: Worker tests
+        working-directory: worker
+        run: pip install -r requirements-dev.txt && python -m pytest -q
+      - name: API tests
+        working-directory: api
+        run: pip install -r requirements-dev.txt && python -m pytest -q
+      - name: Web unit tests and build
+        working-directory: web
+        run: npm ci && npm run test:unit && npx ng build
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: unit
+    env:
+      # small, quick runs so the end-to-end test does not wait for the full simulation
+      DEFAULT_RUNS: oil_balanced,no_oil
+      DEFAULT_HOURS: sample
+      DEFAULT_YEARS: 2027-2028
+    steps:
+      # actions/checkout cannot fetch SHA-256 repositories yet, so check out with plain git
+      - name: Checkout (SHA-256 repository)
+        env: { TOKEN: "${{ github.token }}" }
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 1 origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+      - name: Start the stack
+        run: docker compose up -d --build --wait db api web && docker compose up -d worker
+      - uses: actions/setup-node@v5
+        with: { node-version: '24', cache: npm, cache-dependency-path: web/package-lock.json }
+      - name: Playwright
+        working-directory: web
+        # the Playwright image brings its own browsers and OS, so the runner's Ubuntu version does not matter
+        run: |
+          npm ci
+          docker run --rm --network host --ipc=host -e CI=1 -v "$PWD":/web -w /web \
+            mcr.microsoft.com/playwright:v1.57.0-noble npx playwright test
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail 200
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: playwright-report, path: web/e2e/playwright-report }

@@ -1,0 +1,580 @@
+import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, afterNextRender, computed, effect, inject, signal, viewChild } from '@angular/core';
+import type { Map as MlMap, MapMouseEvent, Popup, GeoJSONSource, VectorTileSource } from 'maplibre-gl';
+import { Store } from './store';
+import { colorScale, formatValue, hourlyValue, matchExpression, periodLabel } from './metrics';
+import { Traffic, TrafficRoad, hourShares, CONFLICT_KM } from './vehicles';
+import { TripsResponse, nearOthers, tripPosition } from './trips';
+import { CarsResponse, carState } from './cars';
+import { BIKE_CLASSES, DEST_KEY_EXPR, DEST_KIND, DEST_KINDS, badge, destKey, vcLabel } from './destinations';
+
+/** guess: people walking or cycling on the road per car trip (the simulation has no walking trips yet) */
+const WALK_PER_CAR_TRIP = 0.3;
+/** 1 second on screen = 1 minute on the road */
+const SIM_HOURS_PER_SECOND = 1 / 60;
+
+const SURINAME_BOUNDS: [number, number, number, number] = [-58.1, 1.8, -53.9, 6.05];
+const PARAMARIBO: [number, number] = [-55.2, 5.83];
+/** from this zoom every car of the households in view is drawn with its own day plan */
+export const DAY_ZOOM = 13;
+
+/** MapLibre map: resorts coloured by the chosen metric, districts by the hourly metric, roads and households as vector tiles. */
+@Component({
+  selector: 'app-map',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `<div #box class="map" data-testid="map" [attr.data-ready]="ready()"></div>
+    @if (error()) { <div class="map-error">{{ error() }}</div> }`,
+  styles: `:host { display: block; position: relative; height: 100%; }
+    .map { position: absolute; inset: 0; }
+    .map-error { position: absolute; inset: 0; display: grid; place-items: center; color: #6b7280; }`,
+})
+export class MapView implements OnDestroy {
+  private readonly store = inject(Store);
+  private readonly box = viewChild.required<ElementRef<HTMLDivElement>>('box');
+  readonly ready = signal(false);
+  readonly error = signal('');
+  private map?: MlMap;
+  private popup?: Popup;
+  private readonly traffic = signal<Traffic | null>(null);
+  private readonly trips = signal<TripsResponse | null>(null);
+  private readonly cars = signal<CarsResponse | null>(null);
+  private carsAbort?: AbortController;
+  private tripsAbort?: AbortController;
+  private loadingTraffic = false;
+  private frame = 0;
+  private simHours = 0;
+  private lastTick = 0;
+  /** people there this hour and vehicles arriving per day, per destination id (for the hover box) */
+  private readonly destPeople = new Map<number, [number, number]>();
+  /** bumped when the map stops moving, so dots are placed for the new view */
+  private readonly view = signal(0);
+
+  private visibleRoads(t: Traffic): Set<number> | undefined {
+    const b = this.map?.getBounds();
+    return b ? t.inBox([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]) : undefined;
+  }
+
+  /** colour per resort for an area metric */
+  private readonly resortFill = computed(() => {
+    const m = this.store.metric();
+    const scale = colorScale(this.store.colorDomain(), m);
+    return new Map(this.store.mapAreas().filter((a) => a.level === 'resort').map((a) => [a.area_id, scale(Number(a[m.key]))]));
+  });
+
+  /** value and colour per district for an hourly metric at the chosen hour */
+  readonly districtValues = computed(() => {
+    const m = this.store.metric();
+    if (!m.hourly) return new Map<string, number>();
+    const hh = new Map(this.store.areas.value().filter((a) => a.level === 'district').map((a) => [a.district, a.households]));
+    const rows = this.store.hourly.value().filter((r) => r.hour === this.store.hour());
+    return new Map(rows.map((r) => [r.district, hourlyValue(r, m.key, hh.get(r.district) ?? 0)]));
+  });
+
+  constructor() {
+    afterNextRender(() => void this.init());
+    effect(() => {
+      const m = this.store.metric();
+      const resortFill = this.resortFill();
+      const dv = this.districtValues();
+      if (!this.ready() || !this.map) return;
+      const map = this.map;
+      map.setPaintProperty('resort-fill', 'fill-color', matchExpression('area_id', resortFill) as never);
+      const scale = colorScale(this.store.colorDomain(), m);   // classes over the whole day: colours change with the hour
+      map.setPaintProperty('district-fill', 'fill-color', matchExpression('district', new Map([...dv].map(([d, v]) => [d, scale(v)]))) as never);
+      map.setLayoutProperty('district-fill', 'visibility', m.hourly ? 'visible' : 'none');
+      map.setLayoutProperty('resort-fill', 'visibility', m.hourly || this.store.showDots() ? 'none' : 'visible');
+    });
+    effect(() => {
+      const dots = this.store.showDots();
+      const roads = this.store.roads();
+      const hourly = this.store.metric().hourly;
+      if (!this.ready() || !this.map) return;
+      this.map.setLayoutProperty('households', 'visibility', dots ? 'visible' : 'none');
+      this.map.setLayoutProperty('resort-fill', 'visibility', dots || hourly ? 'none' : 'visible');
+      this.map.setLayoutProperty('roads', 'visibility', roads === 'off' ? 'none' : 'visible');
+      this.map.setPaintProperty('roads', 'line-color', (roads === 'traffic'
+        ? ['interpolate', ['linear'], ['coalesce', ['get', 'daily_vehicles'], 0], 0, '#fde68a', 5000, '#f59e0b', 15000, '#dc2626', 30000, '#7f1d1d']
+        : roads === 'jams'
+          // v/c this hour from the traffic model: grey = no modelled traffic, green free, yellow, orange busy, red jam
+          ? ['step', ['coalesce', ['feature-state', 'vc'], -1], '#9ca3af', 0, '#4ade80', 0.5, '#facc15', 0.8, '#f97316', 1, '#dc2626', 1.5, '#7f1d1d']
+          : '#374151') as never);
+      this.map.setPaintProperty('roads', 'line-width', (roads === 'traffic'
+        ? ['interpolate', ['linear'], ['coalesce', ['get', 'daily_vehicles'], 0], 0, 0.6, 30000, 5]
+        : roads === 'jams'
+          ? ['interpolate', ['linear'], ['zoom'],
+              8, ['step', ['coalesce', ['feature-state', 'vc'], -1], 0.5, 0.8, 1.5, 1, 2.5],
+              13, ['step', ['coalesce', ['feature-state', 'vc'], -1], 1, 0.5, 2, 0.8, 3.5, 1, 5],
+              17, ['step', ['coalesce', ['feature-state', 'vc'], -1], 3, 0.5, 5, 0.8, 8, 1, 11]]
+        : ['interpolate', ['linear'], ['zoom'], 6, 0.7, 12, ['match', ['get', 'class'], ['residential', 'service', 'track', 'living_street', 'unclassified'], 1.2, 2], 16, ['match', ['get', 'class'], ['residential', 'service', 'track', 'living_street', 'unclassified'], 3, 5], 18, ['match', ['get', 'class'], ['residential', 'service', 'track', 'living_street', 'unclassified'], 6, 9]]) as never);
+    });
+    // background photo or street map; the colour layers turn see-through over it
+    effect(() => {
+      const base = this.store.basemap();
+      if (!this.ready() || !this.map) return;
+      const map = this.map;
+      map.setLayoutProperty('satellite', 'visibility', base === 'satellite' ? 'visible' : 'none');
+      map.setLayoutProperty('streets', 'visibility', base === 'streets' ? 'visible' : 'none');
+      map.setLayoutProperty('land', 'visibility', base === 'none' ? 'visible' : 'none');
+      const op = base === 'none' ? 0.85 : 0.35;
+      map.setPaintProperty('resort-fill', 'fill-opacity', op);
+      map.setPaintProperty('district-fill', 'fill-opacity', op);
+      map.setPaintProperty('houses', 'circle-color', base === 'satellite' ? 'rgba(255,255,255,0)' : '#ffffff');
+      map.setPaintProperty('houses', 'circle-stroke-color', ['case', ['>', ['coalesce', ['get', 'n_car'], 0], 0], base === 'satellite' ? '#60a5fa' : '#2563eb', base === 'satellite' ? '#facc15' : '#6b7280'] as never);
+      map.setPaintProperty('houses', 'circle-stroke-width', base === 'satellite' ? 1.2 : 0.8);
+    });
+    effect(() => {
+      const houses = this.store.showHouses() && !this.store.showDots();
+      const vehicles = this.store.showVehicles();
+      if (!this.ready() || !this.map) return;
+      this.map.setLayoutProperty('houses', 'visibility', houses ? 'visible' : 'none');
+      for (const id of ['vehicles', 'encounters']) this.map.setLayoutProperty(id, 'visibility', vehicles ? 'visible' : 'none');
+      if (vehicles) void this.startTraffic(); else this.stopTraffic();
+    });
+    // re-place road users when the hour, day type or year changes
+    effect(() => {
+      const t = this.traffic();
+      const rows = this.store.hourly.value();
+      const hour = this.store.hour();
+      if (!t) return;
+      const cars = Array.from({ length: 24 }, () => 0), mopeds = Array.from({ length: 24 }, () => 0);
+      for (const r of rows) { cars[r.hour] += r.car_trips; mopeds[r.hour] += r.moped_trips; }
+      const share = rows.length ? hourShares(cars)[hour] : 1 / 24;
+      const mix = { moped: cars[hour] > 0 ? mopeds[hour] / cars[hour] : 0.15, walk: WALK_PER_CAR_TRIP };
+      this.view();
+      const carDots = this.store.carMode() === 'roads';
+      t.place(share, carDots ? 3000 : 2000, hour + 1, mix, this.visibleRoads(t), carDots);
+      this.simHours = 0;
+    });
+    // every car of the households in view with its day plan (zoomed in)
+    effect(() => {
+      const runId = this.store.runId(), period = this.store.period(), day = this.store.dayType(), bike = this.store.bike();
+      this.view();
+      const on = this.ready() && this.store.showVehicles() && this.store.carMode() === 'day' && !!this.map && this.map.getZoom() >= DAY_ZOOM;
+      if (!on || !runId || !this.map) { this.cars.set(null); return; }
+      const b = this.map.getBounds(), mx = (b.getEast() - b.getWest()) * 0.3, my = (b.getNorth() - b.getSouth()) * 0.3;
+      const bbox = [b.getWest() - mx, b.getSouth() - my, b.getEast() + mx, b.getNorth() + my].map((x) => x.toFixed(4)).join(',');
+      this.carsAbort?.abort();
+      const ctl = (this.carsAbort = new AbortController());
+      const q = new URLSearchParams({ period, day_type: day, bike, bbox });
+      fetch(`${window.location.origin}/api/runs/${runId}/cars?${q}`, { signal: ctl.signal })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: CarsResponse | null) => { if (!ctl.signal.aborted) this.cars.set(d); })
+        .catch(() => undefined);
+    });
+    // the clicked household: its home and lines to its destinations
+    effect(() => {
+      const d = this.store.householdDay.hasValue() ? this.store.householdDay.value() : null;
+      const sel = this.store.selectedHh();
+      if (!this.ready() || !this.map) return;
+      const features: GeoJSON.Feature[] = [];
+      if (d && sel === d.household.hh_id) {
+        const home: [number, number] = [d.household.lon, d.household.lat];
+        features.push({ type: 'Feature', properties: { t: 'home' }, geometry: { type: 'Point', coordinates: home } });
+        for (const x of Object.values(d.destinations)) {
+          features.push({ type: 'Feature', properties: { t: 'link' }, geometry: { type: 'LineString', coordinates: [home, [x.lon, x.lat]] } });
+        }
+      }
+      (this.map.getSource('hh-sel') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features });
+    });
+    // trips from homes of car owners for this hour, for the part of the map in view
+    effect(() => {
+      const mode = this.store.carMode();
+      const runId = this.store.runId(), period = this.store.period(), day = this.store.dayType(), hour = this.store.hour();
+      this.view();
+      const on = this.ready() && this.store.showVehicles() && (mode === 'homes' || (mode === 'day' && !!this.map && this.map.getZoom() < DAY_ZOOM));
+      if (!on || !runId || !this.map) { this.trips.set(null); return; }
+      // homes in view plus a margin, so cars also drive in from just outside the screen
+      const b = this.map.getBounds(), mx = (b.getEast() - b.getWest()) / 2, my = (b.getNorth() - b.getSouth()) / 2;
+      const bbox = [b.getWest() - mx, b.getSouth() - my, b.getEast() + mx, b.getNorth() + my].map((x) => x.toFixed(4)).join(',');
+      this.tripsAbort?.abort();
+      const ctl = (this.tripsAbort = new AbortController());
+      const q = new URLSearchParams({ period, day_type: day, hour: String(hour), limit: '400', bbox, bike: this.store.bike() });
+      fetch(`${window.location.origin}/api/runs/${runId}/trips?${q}`, { signal: ctl.signal })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: TripsResponse | null) => { if (!ctl.signal.aborted) this.trips.set(d); })
+        .catch(() => undefined);
+    });
+    // rooftop solar: households of the selected run with panels by the selected year
+    effect(() => {
+      const runId = this.store.runId(), year = Number(periodLabel(this.store.period())), show = this.store.showSolar();
+      if (!this.ready() || !this.map) return;
+      this.map.setLayoutProperty('solar', 'visibility', show && runId ? 'visible' : 'none');
+      if (!runId) return;
+      (this.map.getSource('solar') as VectorTileSource | undefined)?.setTiles([`${window.location.origin}/api/tiles/solar/{z}/{x}/{y}.pbf?run=${runId}&year=${year}`]);
+    });
+    // busy roads and jams this hour (feature state per road), and people at each destination
+    effect(() => {
+      const t = this.store.trafficNow();
+      if (!this.ready() || !this.map) return;
+      const map = this.map;
+      map.removeFeatureState({ source: 'roads', sourceLayer: 'roads' });
+      map.removeFeatureState({ source: 'destinations' });
+      this.destPeople.clear();
+      if (!t) return;
+      for (const [id, vc, veh] of t.roads) map.setFeatureState({ source: 'roads', sourceLayer: 'roads', id }, { vc, veh });
+      for (const [id, people, arrive] of t.destinations) {
+        map.setFeatureState({ source: 'destinations', id }, { people });
+        this.destPeople.set(id, [people, arrive]);
+      }
+    });
+    // cycle paths of the scenario: a green dashed line beside the road
+    effect(() => {
+      const level = this.store.bike();
+      if (!this.ready() || !this.map) return;
+      this.map.setLayoutProperty('cycle-paths', 'visibility', level === 'none' ? 'none' : 'visible');
+      const classes = level === 'none' ? null : BIKE_CLASSES[level];
+      this.map.setFilter('cycle-paths', (classes ? ['in', ['get', 'class'], ['literal', classes]] : null) as never);
+    });
+    effect(() => {
+      const on = this.store.showDestinations();
+      const kinds = this.store.destKinds();
+      if (!this.ready() || !this.map) return;
+      const filter = ['in', DEST_KEY_EXPR, ['literal', kinds]];
+      for (const id of ['destinations', 'dest-crowd']) {
+        this.map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+        this.map.setFilter(id, filter as never);
+      }
+    });
+    effect(() => {
+      const sel = this.store.selectedArea();
+      if (this.ready() && this.map) this.map.setFilter('resort-selected', ['==', ['get', 'area_id'], sel]);
+    });
+  }
+
+  private async init(): Promise<void> {
+    let ml: typeof import('maplibre-gl');
+    try {
+      ml = await import('maplibre-gl');
+    } catch {
+      this.error.set('The map could not load in this browser.');
+      return;
+    }
+    const origin = window.location.origin;
+    // data version in the URLs: after roads or households are reloaded the browser fetches fresh tiles
+    const v = await fetch(`${origin}/api/health`).then((r) => r.json()).then((h) => String(h.data_version ?? '0')).catch(() => '0');
+    ml.setWorkerUrl(`${origin}/maplibre-gl-worker.mjs`); // copied next to the app by angular.json
+    let map: MlMap;
+    try {
+      map = new ml.Map({
+        container: this.box().nativeElement,
+        bounds: SURINAME_BOUNDS,
+        maxZoom: 20,
+        attributionControl: { compact: true, customAttribution: 'Borders: OCHA COD-AB · Roads, buildings, destinations: © OpenStreetMap contributors' },
+        style: {
+          version: 8,
+          sources: {
+            resorts: { type: 'geojson', data: `${origin}/api/geo/resorts?v=${v}`, promoteId: 'area_id' },
+            districts: { type: 'geojson', data: `${origin}/api/geo/districts?v=${v}` },
+            disputed: { type: 'geojson', data: `${origin}/api/geo/disputed` },
+            roads: { type: 'vector', tiles: [`${origin}/api/tiles/roads/{z}/{x}/{y}.pbf?v=${v}`], minzoom: 4, maxzoom: 14, promoteId: { roads: 'id' } },
+            destinations: { type: 'geojson', data: `${origin}/api/geo/destinations?v=${v}`, promoteId: 'id' },
+            satellite: {
+              type: 'raster', tileSize: 256, maxzoom: 19,
+              tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+              attribution: 'Satellite: Esri, Maxar, Earthstar Geographics',
+            },
+            streets: {
+              type: 'raster', tileSize: 256, maxzoom: 19,
+              tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+              attribution: '© OpenStreetMap contributors',
+            },
+            vehicles: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+            'hh-sel': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+            households: { type: 'vector', tiles: [`${origin}/api/tiles/households/{z}/{x}/{y}.pbf?v=${v}`], minzoom: 5, maxzoom: 15 },
+            // households with rooftop solar in the selected run and year; tiles set when a run is chosen
+            solar: { type: 'vector', tiles: [`${origin}/api/tiles/solar/{z}/{x}/{y}.pbf?run=1&year=2026`], minzoom: 5, maxzoom: 15 },
+          },
+          layers: [
+            { id: 'background', type: 'background', paint: { 'background-color': '#dbeafe' } },
+            { id: 'land', type: 'fill', source: 'resorts', paint: { 'fill-color': '#f3f4f6' } },
+            { id: 'satellite', type: 'raster', source: 'satellite', layout: { visibility: 'none' } },
+            { id: 'streets', type: 'raster', source: 'streets', layout: { visibility: 'none' } },
+            { id: 'resort-fill', type: 'fill', source: 'resorts', paint: { 'fill-color': '#e5e7eb', 'fill-opacity': 0.85 } },
+            { id: 'district-fill', type: 'fill', source: 'districts', layout: { visibility: 'none' }, paint: { 'fill-color': '#e5e7eb', 'fill-opacity': 0.85 } },
+            { id: 'disputed-fill', type: 'fill', source: 'disputed', paint: { 'fill-color': '#9ca3af', 'fill-opacity': 0.25 } },
+            { id: 'disputed-line', type: 'line', source: 'disputed', paint: { 'line-color': '#6b7280', 'line-dasharray': [2, 2] } },
+            { id: 'resort-line', type: 'line', source: 'resorts', paint: { 'line-color': '#ffffff', 'line-width': 0.6 } },
+            { id: 'district-line', type: 'line', source: 'districts', paint: { 'line-color': '#374151', 'line-width': 1.2 } },
+            { id: 'roads', type: 'line', source: 'roads', 'source-layer': 'roads', paint: { 'line-color': '#374151', 'line-width': 1, 'line-opacity': 0.8 } },
+            {
+              id: 'households', type: 'circle', source: 'households', 'source-layer': 'households', layout: { visibility: 'none' },
+              paint: {
+                'circle-radius': ['interpolate', ['linear'], ['zoom'], 6, 1, 12, 2.5, 16, 5],
+                'circle-color': ['step', ['get', 'inc_pc'], '#b91c1c', 3000, '#f97316', 6000, '#facc15', 10000, '#4ade80', 20000, '#15803d'],
+                'circle-opacity': 0.8,
+              },
+            },
+            {
+              id: 'houses', type: 'circle', source: 'households', 'source-layer': 'households', minzoom: 13,
+              paint: {
+                'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, 1.6, 16, 2.6, 18, 8.4, 20, 33],
+                'circle-color': '#ffffff', 'circle-stroke-color': ['case', ['>', ['coalesce', ['get', 'n_car'], 0], 0], '#2563eb', '#6b7280'], 'circle-stroke-width': 0.8,
+              },
+            },
+            {
+              id: 'solar', type: 'circle', source: 'solar', 'source-layer': 'solar', layout: { visibility: 'none' },
+              paint: {
+                'circle-radius': ['interpolate', ['linear'], ['zoom'], 6, 1.2, 12, 2.6, 16, 5, 18, 9],
+                'circle-color': '#facc15', 'circle-stroke-color': '#a16207', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 8, 0, 12, 0.8],
+                'circle-opacity': 0.95,
+              },
+            },
+            {
+              id: 'vehicles', type: 'circle', source: 'vehicles',
+              paint: {
+                // true size when zoomed in (car ~4.5 m, moped ~2 m, person ~1 m; a house ~10 m), never smaller than a visible dot
+                'circle-radius': ['interpolate', ['linear'], ['zoom'],
+                  6, ['match', ['get', 'k'], ['car', 'parked'], 1.8, 0.9],
+                  16, ['match', ['get', 'k'], ['car', 'parked'], 2.2, 'moped', 1.2, 0.9],
+                  18, ['match', ['get', 'k'], ['car', 'parked'], 3.7, 'moped', 1.7, 1.2],
+                  20, ['match', ['get', 'k'], ['car', 'parked'], 15, 'moped', 7, 4]],
+                'circle-color': ['match', ['get', 'k'], 'car', '#1d4ed8', 'parked', '#475569', 'moped', '#ea580c', '#16a34a'],
+                // the clicked household's cars get a yellow ring
+                'circle-stroke-color': ['case', ['==', ['get', 's'], 1], '#facc15', '#ffffff'],
+                'circle-stroke-width': ['interpolate', ['linear'], ['zoom'],
+                  8, ['case', ['==', ['get', 's'], 1], 3, 0],
+                  11, ['case', ['==', ['get', 's'], 1], 3, ['match', ['get', 'k'], ['car', 'parked'], 0.6, 0]],
+                  15, ['case', ['==', ['get', 's'], 1], 3, 0.5]],
+              },
+            },
+            {
+              id: 'encounters', type: 'circle', source: 'vehicles', filter: ['==', ['get', 'c'], 1], minzoom: 13,
+              paint: {
+                'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, 3, 16, 5, 18, 8, 20, 20],
+                'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#dc2626', 'circle-stroke-width': 1, 'circle-stroke-opacity': 0.8,
+              },
+            },
+            {
+              id: 'cycle-paths', type: 'line', source: 'roads', 'source-layer': 'roads', minzoom: 10, layout: { visibility: 'none' },
+              paint: {
+                'line-color': '#15803d', 'line-dasharray': [1.5, 1],
+                'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1, 15, 2, 18, 3],
+                'line-offset': ['interpolate', ['linear'], ['zoom'], 10, 2, 15, 5, 18, 10],
+              },
+            },
+            {
+              // crowd: a soft disc that grows with the people there this hour
+              id: 'dest-crowd', type: 'circle', source: 'destinations', minzoom: 9,
+              paint: {
+                'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, ['*', 0.35, ['sqrt', ['coalesce', ['feature-state', 'people'], 0]]], 15, ['*', 1.6, ['sqrt', ['coalesce', ['feature-state', 'people'], 0]]]],
+                'circle-color': ['match', DEST_KEY_EXPR, ...DEST_KINDS.flatMap((k) => [k.key, k.color]), '#6b7280'] as never,
+                'circle-opacity': 0.18, 'circle-stroke-width': 0,
+              },
+            },
+            {
+              id: 'destinations', type: 'symbol', source: 'destinations',
+              layout: {
+                'icon-image': ['concat', 'dest-', DEST_KEY_EXPR] as never,
+                'icon-size': ['interpolate', ['linear'], ['zoom'], 6, 0.4, 11, 0.6, 14, 0.85, 17, 1.1],
+                'icon-allow-overlap': ['step', ['zoom'], false, 15, true] as never,
+                'symbol-sort-key': ['match', DEST_KEY_EXPR, ...DEST_KINDS.flatMap((k) => [k.key, k.rank]), 9] as never,
+              },
+            },
+            { id: 'hh-links', type: 'line', source: 'hh-sel', filter: ['==', ['get', 't'], 'link'], paint: { 'line-color': '#a16207', 'line-width': 2, 'line-dasharray': [2, 1.5] } },
+            { id: 'hh-home', type: 'circle', source: 'hh-sel', filter: ['==', ['get', 't'], 'home'], paint: { 'circle-radius': 9, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#facc15', 'circle-stroke-width': 3 } },
+            { id: 'resort-selected', type: 'line', source: 'resorts', filter: ['==', ['get', 'area_id'], ''], paint: { 'line-color': '#111827', 'line-width': 2.5 } },
+          ],
+        },
+      });
+    } catch (e) {
+      this.error.set('The map needs WebGL, which this browser does not offer.');
+      return;
+    }
+    this.map = map;
+    (window as unknown as { __map?: MlMap }).__map = map; // for end-to-end tests
+    map.addControl(new ml.NavigationControl({ showCompass: false }), 'top-right');
+    map.addControl(new ml.ScaleControl({ unit: 'metric' }), 'bottom-left');
+    this.popup = new ml.Popup({ closeButton: false, closeOnClick: false, maxWidth: '260px' });
+    for (const k of DEST_KINDS) {
+      const img = badge(k);
+      if (img) map.addImage(`dest-${k.key}`, img, { pixelRatio: 2 });
+    }
+    map.on('mousemove', 'destinations', (e) => this.hoverDestination(e));
+    map.on('mouseleave', 'destinations', () => { this.popup?.remove(); map.getCanvas().style.cursor = ''; });
+    map.on('mousemove', 'roads', (e) => this.hoverRoad(e));
+    map.on('mouseenter', 'vehicles', () => { map.getCanvas().style.cursor = 'pointer'; });
+    map.on('mouseleave', 'vehicles', () => { map.getCanvas().style.cursor = ''; });
+    map.on('mouseleave', 'roads', () => { if (this.store.roads() === 'jams') this.popup?.remove(); });
+    map.on('load', () => {
+      this.ready.set(true);
+      map.flyTo({ center: PARAMARIBO, zoom: 6.4, duration: 0 });
+    });
+    map.on('moveend', () => this.view.update((v) => v + 1));
+    map.on('mousemove', 'resort-fill', (e) => this.hover(e));
+    map.on('mousemove', 'district-fill', (e) => this.hover(e));
+    map.on('mouseleave', 'resort-fill', () => this.popup?.remove());
+    map.on('mouseleave', 'district-fill', () => this.popup?.remove());
+    map.on('click', (e) => {
+      // a car or a house: show that household and its day
+      const box: [[number, number], [number, number]] = [[e.point.x - 4, e.point.y - 4], [e.point.x + 4, e.point.y + 4]];
+      const hit = map.queryRenderedFeatures(box, { layers: ['vehicles', 'houses'].filter((id) => map.getLayoutProperty(id, 'visibility') !== 'none') })
+        .find((x) => x.properties?.['h'] !== undefined || x.properties?.['hh_id'] !== undefined);
+      if (hit) {
+        this.store.selectedHh.set(Number(hit.properties['h'] ?? hit.properties['hh_id']));
+        return;
+      }
+      const f = map.queryRenderedFeatures(e.point, { layers: ['resort-fill', 'land'] })[0];
+      this.store.selectedArea.set((f?.properties?.['area_id'] as string) || 'Suriname');
+    });
+  }
+
+  private hover(e: MapMouseEvent & { features?: { properties: Record<string, unknown> }[] }): void {
+    const p = e.features?.[0]?.properties;
+    if (!p || !this.map || !this.popup) return;
+    // a building or a coloured road under the mouse has its own box
+    const over = [this.store.showDestinations() ? 'destinations' : '', this.store.roads() === 'jams' ? 'roads' : ''].filter(Boolean);
+    if (over.length && this.map.queryRenderedFeatures(e.point, { layers: over }).some((f) => f.layer.id === 'destinations' || f.state?.['vc'] !== undefined)) return;
+    const m = this.store.metric();
+    let title: string, value: number | undefined;
+    if (m.hourly) {
+      title = String(p['district']);
+      value = this.districtValues().get(title);
+    } else {
+      const row = this.store.mapAreas().find((a) => a.area_id === p['area_id']);
+      title = `${p['name']} (${p['district']})`;
+      value = row ? Number(row[m.key]) : undefined;
+    }
+    this.map.getCanvas().style.cursor = 'pointer';
+    const el = document.createElement('div');
+    const b = document.createElement('b');
+    b.textContent = title;
+    el.append(b, document.createElement('br'), `${m.label}: ${value === undefined ? 'no households' : formatValue(value, m)}`);
+    this.popup.setLngLat(e.lngLat).setDOMContent(el).addTo(this.map);
+  }
+
+  private hoverDestination(e: MapMouseEvent & { features?: { id?: string | number; properties: Record<string, unknown> }[] }): void {
+    const f = e.features?.[0];
+    if (!f || !this.map || !this.popup) return;
+    const p = f.properties;
+    const kind = DEST_KIND.get(destKey(String(p['kind']), p['sub'] as string));
+    const [people, arrive] = this.destPeople.get(Number(p['id'])) ?? [0, 0];
+    this.map.getCanvas().style.cursor = 'pointer';
+    const el = document.createElement('div');
+    const b = document.createElement('b');
+    b.textContent = `${kind?.icon ?? ''} ${p['name'] || kind?.label || p['kind']}`;
+    const lines = [`${kind?.label ?? p['kind']}${p['sub'] && p['sub'] !== p['kind'] ? ` (${String(p['sub']).replace(/_/g, ' ')})` : ''}`];
+    if (this.store.trafficNow()) {
+      lines.push(`About ${people.toLocaleString('en-US')} people here at ${this.store.hour()}:00`);
+      lines.push(`${arrive.toLocaleString('en-US')} cars and mopeds arrive per day`);
+    }
+    el.append(b);
+    for (const l of lines) el.append(document.createElement('br'), l);
+    this.popup.setLngLat(e.lngLat).setDOMContent(el).addTo(this.map);
+  }
+
+  private hoverRoad(e: MapMouseEvent & { features?: { state?: Record<string, unknown>; properties: Record<string, unknown> }[] }): void {
+    if (this.store.roads() !== 'jams' || !this.map || !this.popup) return;
+    const f = e.features?.[0];
+    const vc = Number(f?.state?.['vc'] ?? NaN), veh = Number(f?.state?.['veh'] ?? 0);
+    if (!f || !Number.isFinite(vc)) return;
+    const el = document.createElement('div');
+    const b = document.createElement('b');
+    b.textContent = String(f.properties['name'] || f.properties['class'] || 'Road');
+    el.append(b, document.createElement('br'), `${vcLabel(vc)} at ${this.store.hour()}:00: ${veh.toLocaleString('en-US')} vehicles an hour, ${Math.round(vc * 100)}% of capacity`);
+    this.popup.setLngLat(e.lngLat).setDOMContent(el).addTo(this.map);
+  }
+
+  /** fly to a point (used by the list of jammed roads) */
+  flyTo(lon: number, lat: number): void {
+    this.map?.flyTo({ center: [lon, lat], zoom: 14 });
+  }
+
+  /** zoom to an area (used by the ranking list) */
+  zoomTo(areaId: string): void {
+    if (!this.map?.getSource('resorts')) return;
+    const f = this.map.querySourceFeatures('resorts', { filter: ['==', ['get', 'area_id'], areaId] })[0];
+    if (!f) return;
+    const flat = ((f.geometry as GeoJSON.Polygon).coordinates as unknown as number[]).flat(Infinity) as number[];
+    const xs = flat.filter((_, i) => i % 2 === 0), ys = flat.filter((_, i) => i % 2 === 1);
+    this.map.fitBounds([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], { padding: 60, maxZoom: 13 });
+  }
+
+  private async startTraffic(): Promise<void> {
+    if (!this.traffic() && !this.loadingTraffic) {
+      this.loadingTraffic = true;
+      try {
+        const fc = await (await fetch(`${window.location.origin}/api/geo/traffic?v=${Date.now()}`)).json();
+        const roads: TrafficRoad[] = fc.features
+          .filter((f: { geometry: { type: string } }) => f.geometry?.type === 'LineString')
+          .map((f: { properties: Record<string, unknown>; geometry: { coordinates: [number, number][] } }) => ({
+            id: Number(f.properties['id']), cls: String(f.properties['class'] ?? ''), dailyVehicles: Number(f.properties['daily_vehicles']),
+            dailyMopeds: f.properties['daily_mopeds'] === undefined ? undefined : Number(f.properties['daily_mopeds']),
+            congestion: String(f.properties['congestion'] ?? 'free'), coords: f.geometry.coordinates,
+          }));
+        this.traffic.set(new Traffic(roads));
+      } catch {
+        return;
+      } finally {
+        this.loadingTraffic = false;
+      }
+    }
+    if (!this.frame) this.frame = requestAnimationFrame((ts) => this.tick(ts));
+  }
+
+  private stopTraffic(): void {
+    cancelAnimationFrame(this.frame);
+    this.frame = 0;
+    (this.map?.getSource('vehicles') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features: [] });
+    this.store.trafficStats.set(null);
+  }
+
+  /** about 15 frames a second: move every dot, mark cars near slow road users */
+  private tick(ts: number): void {
+    this.frame = requestAnimationFrame((t) => this.tick(t));
+    const t = this.traffic();
+    if (!t || !this.map || document.hidden || ts - this.lastTick < 66) return;
+    const dt = this.lastTick ? Math.min(ts - this.lastTick, 200) / 1000 : 0;
+    this.lastTick = ts;
+    this.simHours += dt * SIM_HOURS_PER_SECOND;
+    const along = t.along(this.simHours);
+    const pos = t.positions(this.simHours, along);
+    const features: GeoJSON.Feature<GeoJSON.Point>[] = [];
+    let close = 0;
+    const plans = this.store.carMode() === 'day' ? this.cars() : null;
+    const trips = !plans && this.store.carMode() !== 'roads' ? this.trips() : null;
+    const minute = ((this.simHours * 60) % 60 + 60) % 60;
+    let day: { driving: number; parked: number; shown: number; total: number } | undefined;
+    if (plans) {
+      // every car with its own day: driving, parked at its destination, or home (not drawn; the house has a blue ring)
+      const now = this.store.hour() * 60 + minute;
+      const sel = this.store.selectedHh();
+      const driving: [number, number][] = [], drivingHh: number[] = [];
+      let parked = 0;
+      for (const c of plans.cars) {
+        const st = carState(c, now);
+        if (st.state === 'home') continue;
+        if (st.state === 'parked') {
+          parked++;
+          features.push({ type: 'Feature', properties: { k: 'parked', c: 0, h: c.hh_id, s: c.hh_id === sel ? 1 : 0 }, geometry: { type: 'Point', coordinates: st.pos } });
+        } else { driving.push(st.pos); drivingHh.push(c.hh_id); }
+      }
+      const hit = new Set(nearOthers(driving, pos, CONFLICT_KM));
+      close = hit.size;
+      pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: t.vehicles[i].kind, c: 0 }, geometry: { type: 'Point', coordinates: p } }));
+      driving.forEach((p, i) => features.push({ type: 'Feature', properties: { k: 'car', c: hit.has(i) ? 1 : 0, h: drivingHh[i], s: drivingHh[i] === sel ? 1 : 0 }, geometry: { type: 'Point', coordinates: p } }));
+      day = { driving: driving.length, parked, shown: plans.shown, total: plans.total };
+    } else if (trips) {
+      // cars come from homes; mopeds and people are the flow dots
+      const cars = trips.trips.map((tr) => tripPosition(tr, minute)).filter((p): p is [number, number] => p !== null);
+      const hit = new Set(nearOthers(cars, pos, CONFLICT_KM));
+      close = hit.size;
+      pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: t.vehicles[i].kind, c: 0 }, geometry: { type: 'Point', coordinates: p } }));
+      cars.forEach((p, i) => features.push({ type: 'Feature', properties: { k: 'car', c: hit.has(i) ? 1 : 0 }, geometry: { type: 'Point', coordinates: p } }));
+    } else {
+      const hit = new Set(t.conflicts(along));
+      close = hit.size;
+      pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: t.vehicles[i].kind, c: hit.has(i) ? 1 : 0 }, geometry: { type: 'Point', coordinates: p } }));
+    }
+    (this.map.getSource('vehicles') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features });
+    this.store.trafficStats.set({
+      perDot: t.perDot, cars: Math.round(t.onRoad.car), mopeds: Math.round(t.onRoad.moped), walkers: Math.round(t.onRoad.walk),
+      passings: Math.round(t.passingsPerHour), close, speedFree: t.carSpeedFree, speedMixed: t.carSpeedMixed,
+      tripsHour: trips?.total_trips, tripPerDot: trips?.per_dot, tripCars: trips ? features.filter((f) => f.properties?.['k'] === 'car').length : undefined,
+      day,
+    });
+  }
+
+  ngOnDestroy(): void {
+    cancelAnimationFrame(this.frame);
+    this.map?.remove();
+  }
+}
