@@ -136,6 +136,11 @@ Model assumptions (oil revenue path, wages, trip rates) are guesses documented i
 * **Rain.** `weather=rain` (traffic, trips, cars, road volumes): heavy showers in the morning and afternoon rush (6-9 and
   14-18), every road loses 15% capacity, and the low minor streets of North Paramaribo and the old centre flood (half
   capacity, 40% speed). About 1-6 such days a month (most in May-June). GUESSES until there is a flood map of the city.
-* **Population growth.** Households grow per district each year (census 2012-2024 growth rates, `HH_GROWTH` in
-  `sim/sim.py`) by weight, so incomes, electricity and car trips grow with them. People do not age, and there are no
-  births, deaths, new households or migration moves of individual people yet.
+* **Population growth** (`sim/demography.py`, on by default; `--demography off` gives the old weights by district).
+  Every person gets a year older each year; babies are born (17.3 per 1,000) and people die (6.65 per 1,000), scaled to
+  Suriname's 2023 rates with the usual age patterns; about 1,000 people emigrate a year (net, mostly young adults, and
+  a few whole households); grown children leave home with their partner and children and start a household, a third of
+  them in the growing suburbs (Wanica, Para, Commewijne). AOV, child allowance, the poverty line and electricity follow
+  the household's people; at 65 half of the workers retire and a young person in the district takes the job.
+  Result (oil, half saved): 627,000 people in 2026, 673,000 in 2035 (+0.8% a year), households +1.4% a year, people
+  60+ from 14% to 17%. New households are in the results per resort but not on the map (the map shows 2026's homes).

@@ -26,6 +26,7 @@ import sys, os, json, argparse, time, datetime as dt
 import numpy as np, polars as pl
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves the script's folder off sys.path
 import power as P
+import demography as D
 
 ap = argparse.ArgumentParser()
 ap.add_argument('src'); ap.add_argument('out')
@@ -35,6 +36,7 @@ ap.add_argument('--battery-mode', default='grid', choices=P.BATTERY_MODES, help=
 ap.add_argument('--tariff', default='decree_115', choices=P.TARIFF_DESIGNS, help='how rooftop solar is billed (see power.py)')
 ap.add_argument('--years', default='2027-2035')
 ap.add_argument('--seed', type=int, default=1)
+ap.add_argument('--demography', default='on', choices=['on', 'off'], help='people age, are born, die, leave home and emigrate (demography.py); off: households grow by district weights')
 ap.add_argument('--progress', default='', help='append JSON lines per scenario and year here (used by the worker for live updates)')
 A = ap.parse_args()
 y0, y1 = map(int, A.years.split('-')); YEARS = list(range(y0, y1 + 1))
@@ -105,6 +107,10 @@ P0 = P0.with_columns(pl.col('hh_id').replace_strict(hix, return_dtype=pl.Int64).
                      (pl.col('employment_position') == 'employee_government').fill_null(False).alias('gov'),
                      pl.col('employment_position').is_in(['employee_government', 'employee_parastatal']).fill_null(False).alias('govany'),
                      (pl.col('mining_subsector') == 'small_scale_gold').fill_null(False).alias('ssg'))
+DEMOG = A.demography == 'on'
+N_REAL, SINK = H0.height, -1
+if DEMOG:   # empty rows for babies and new households (weight 0 until used)
+    H0, P0, N_REAL, SINK = D.add_slots(H0, P0)
 nH, nP = H0.height, P0.height
 hcol = lambda c: H0[c].to_numpy()
 pcol = lambda c: P0[c].to_numpy()
@@ -245,7 +251,8 @@ class Hourly:
         age = pcol('age'); self.age = age
         dist = pcol('district')
         self.commute = np.array([COMMUTE_MIN.get(d, 20) for d in dist]) * np.exp(0.5 * rng.standard_normal(nP) - 0.125) / 60
-        self.student = (age >= 4) & (age <= 17) & (rng.random(nP) < SCHOOL_ENROL)
+        self.enrol_draw = rng.random(nP)
+        self.student = (age >= 4) & (age <= 17) & (self.enrol_draw < SCHOOL_ENROL)
         self.wake = np.clip(5.5 + 0.7 * rng.standard_normal(nP), 4, 9)          # GUESS
         self.sleep = np.clip(22.5 + 0.8 * rng.standard_normal(nP), 20.5, 25)    # GUESS
         self.shift_draw = rng.random(nP); self.away_draw = rng.random(nP); self.hh_draw = rng.random(nH)
@@ -253,6 +260,8 @@ class Hourly:
     def prepare(self, st):
         """Per-year person attributes that do not change from day to day."""
         sec = st['sec']; n = len(sec); hrs = np.arange(24) + 0.5
+        if 'age' in st:   # people grow older (demography)
+            self.age = st['age']; self.student = (self.age >= 4) & (self.age <= 17) & (self.enrol_draw < SCHOOL_ENROL)
         u, inv = np.unique(sec.astype(str), return_inverse=True)
         lut = lambda tab, dflt: np.array([tab.get(x, dflt) for x in u])[inv]
         self.p_att = {'Wk': np.full(n, ATTEND), 'Sat': lut(WEEKEND_WORK['Sat'], WEEKEND_WORK['Sat']['default']),
@@ -360,14 +369,14 @@ def emit(line):
 def run(key, sc, base_income_path, want_hours=True):
     rng = np.random.default_rng(A.seed)
     hh_size = hcol('hh_size').astype(float); district = hcol('district').copy(); resort = hcol('resort').copy()
-    w = np.ones(nH)
+    w = np.ones(nH); w[N_REAL:] = 0.0        # slot households (demography) count once used
     inkind0 = hcol('income_inkind').astype(float); informal0 = hcol('income_informal').astype(float)
     remit0 = hcol('remittances').astype(float)
     base_tr = (hcol('occ_pension') + hcol('property_income')).astype(float)
-    n60 = hcol('n_elderly_60plus'); aovh = hcol('aov')
+    n60 = hcol('n_elderly_60plus').copy(); aovh = hcol('aov')
     aov0 = (aovh + 1000 * (aovh > 0) * n60).astype(float)
     other_tr0 = (hcol('koopkracht_supplement') - 1000 * (aovh > 0) * n60 + hcol('fbmmeb') + hcol('fbhh')).astype(float)
-    akb0 = hcol('akb').astype(float); kids = hcol('n_children_0_17')
+    akb0 = hcol('akb').astype(float); kids = hcol('n_children_0_17').copy()
     pov_line = hcol('poverty_line').astype(float)
     pc0 = hcol('income_total') / hh_size
     lnpc0 = np.log1p(pc0)
@@ -393,7 +402,9 @@ def run(key, sc, base_income_path, want_hours=True):
     emp = pcol('labour_status') == 'employed'; unemp = pcol('labour_status') == 'unemployed'
     earn0 = pcol('earnings').astype(float).copy(); earn = earn0.copy()
     sec = pcol('sec').astype(object).copy(); gov = pcol('gov').copy(); govany = pcol('govany'); ssg = pcol('ssg')
-    ph = pcol('h').astype(np.int64); age = pcol('age')
+    ph = pcol('h').astype(np.int64).copy(); age = pcol('age').astype(np.int64).copy()
+    ssg = ssg.copy(); govany = govany.copy()
+    rel = pcol('relation').astype(object).copy(); sex = pcol('sex').astype(object).copy()
     pool_inactive = (pcol('labour_status') == 'inactive') & (age >= 20) & (age < 60)
     secs = sorted(set(sec) - {''}); wage_idx = {s: 1.0 for s in secs}
     sec_earn = {s: earn0[(sec == s) & emp & (earn0 > 0)] for s in secs}
@@ -405,6 +416,67 @@ def run(key, sc, base_income_path, want_hours=True):
     HL = Hourly(np.random.default_rng(A.seed + 100)) if (A.hours != 'off' and want_hours) else None
     hourly = []
     out_rows = {'areas': [], 'sectors': [], 'income_bins': []}; nat_rows = []
+
+    # ---- demography: people age, are born, die, leave home and emigrate (demography.py)
+    pl_pc = pov_line / np.maximum(hh_size, 1)                 # poverty line per person, kept per household
+    n60h = n60.astype(float)
+    AOV_PP = float(aov0.sum() / max(1, n60h[aov0 > 0].sum())) # AOV per person of 60+ (universal)
+    AKB_PC = float(akb0.sum() / max(1, kids.sum()))           # child allowance per child
+    Dg = D.Demography(dict(age=age, sex=sex, rel=rel, ph=ph, emp=emp, unemp=unemp, earn0=earn0, sec=sec, gov=gov,
+                           govany=govany, ssg=ssg, pool_inactive=pool_inactive, w=w), N_REAL, SINK,
+                      np.random.default_rng(A.seed + 500)) if DEMOG else None
+    demog_year = {}
+
+    def people_counts():
+        alive = Dg.alive
+        size = np.bincount(ph[alive], minlength=nH).astype(float)
+        return size, np.bincount(ph[alive & (age < 18)], minlength=nH), np.bincount(ph[alive & (age >= 60)], minlength=nH)
+
+    def demography_step(t):
+        """age everyone a year; births, deaths, emigrants, new households; household attributes follow their people"""
+        old_size = hh_size.copy()
+        new, origin = Dg.step(t)
+        if len(new):
+            loc = Dg.suburb(len(new), district, resort, origin, w)
+            district[new] = district[loc]; resort[new] = resort[loc]
+            w[new] = 1.0
+            # a young household: no rent, remittances or transfers of its own yet, no airco, car, panels or battery
+            for arr in (inkind0, informal0, remit0, base_tr, other_tr0, social_add, power_add, bat, kwp):
+                arr[new] = 0.0
+            air[new] = False; ncar[new] = 0; moped[new] = False; fuel[new] = 0.0; solar_year[new] = 0
+            social_clients[new] = False; roof_ok[new] = False
+            nogrid[new] = nogrid[loc]; ongrid[new] = ongrid[loc]
+            sT[new] = sT[origin]; lnpc0[new] = lnpc0[origin]; pl_pc[new] = pl_pc[origin]; prev_hh[new] = 0.0
+            kwh[new] = kwh[origin] / np.maximum(old_size[origin], 1) * 2.0
+            old_size[new] = 2.0
+        # retirement at 65 frees a job; a young person in the same district takes it
+        retire = np.flatnonzero(Dg.alive & emp & (age == 65) & (rng.random(nP) < 0.5))
+        pdist_ = district[ph]
+        for d in np.unique(pdist_[retire]):
+            r = retire[pdist_[retire] == d]
+            pool = np.flatnonzero(Dg.alive & ~emp & (unemp | pool_inactive) & (age >= 18) & (age < 40) & (pdist_ == d))
+            k = rng.choice(pool, min(len(r), len(pool)), replace=False) if len(pool) else np.zeros(0, int)
+            rr = r[:len(k)]
+            emp[k] = True; unemp[k] = False; pool_inactive[k] = False; sec[k] = sec[rr]; gov[k] = gov[rr]
+            earn0[k] = earn0[rr] * 0.8                              # starters earn a bit less
+            emp[r] = False; earn0[r] = 0.0; sec[r] = ''; gov[r] = False
+        # turning 18: most become available for work, some look for it
+        adult = np.flatnonzero(Dg.alive & (age == 18))
+        pool_inactive[adult] = True
+        unemp[adult[rng.random(len(adult)) < 0.1]] = True
+        size, kid, old = people_counts()
+        gone = (w > 0) & (size == 0)
+        w[gone] = 0.0                                          # died out or emigrated together
+        hh_size[:] = np.maximum(size, 1)
+        kids[:] = kid; n60[:] = old
+        aov0[:] = AOV_PP * old; akb0[:] = AKB_PC * kid
+        pov_line[:] = pl_pc * hh_size
+        ch = (w > 0) & (old_size > 0) & (hh_size != old_size)
+        kwh[ch] *= (hh_size[ch] / old_size[ch]) ** 0.4
+        live = Dg.alive
+        demog_year[t] = {**Dg.stats[t], 'median_age': float(np.median(age[live])),
+                         'share_60plus_pct': round(100 * float((age[live] >= 60).mean()), 1),
+                         'children_0_17_pct': round(100 * float((age[live] < 18).mean()), 1)}
 
     def hh_income(PT):
         e = np.bincount(ph, weights=earn, minlength=nH)
@@ -486,7 +558,7 @@ def run(key, sc, base_income_path, want_hours=True):
              'poverty_households_pct': nat['poverty_pct'], 'poverty_persons_pct': nat['persons_poor_pct'], 'unemployment_pct': nat['unemployment_pct'],
              'employed': int(round((emp * pw).sum())), 'construction_workers': int(round(((sec == 'construction') & emp) @ pw)),
              'gov_workers': int(round((gov & emp) @ pw)), 'small_scale_gold_workers': int(round((ssg & emp) @ pw)),
-             'foreign_workers_hired': int(sum(foreign_jobs.values()) * w.mean()), 'gov_pay_rise_pct': round(100 * gov_raise, 1),
+             'foreign_workers_hired': int(sum(foreign_jobs.values()) * (1.0 if DEMOG else w.mean())), **demog_year.get(year, {}), 'gov_pay_rise_pct': round(100 * gov_raise, 1),
              'real_appreciation_pct': round(100 * app, 1), 'tradable_price_idx': round(PT, 3), 'local_price_idx': round(PN, 3),
              'oil_revenue_srd_bn': round(oil_rev / 1e9, 1), 'oil_money_spent_srd_bn': round(spend / 1e9, 1),
              'fund_balance_srd_bn': round(fund / 1e9, 1), 'debt_repaid_srd_bn': round(debt_repaid / 1e9, 1),
@@ -506,7 +578,7 @@ def run(key, sc, base_income_path, want_hours=True):
     dcode = np.array([DISTRICTS.index(d) for d in district])
     def hourly_year(year):
         if HL is None: return
-        st = dict(emp=emp.copy(), sec=sec, gov=(gov | govany), ssg=ssg, ph=ph, air=air.astype(float), kwh=kwh.copy(), ncar=ncar, moped=moped,
+        st = dict(emp=emp.copy(), sec=sec, gov=(gov | govany), ssg=ssg, ph=ph.copy(), age=age.copy(), air=air.astype(float), kwh=kwh.copy(), ncar=ncar, moped=moped,
                   kwp=kwp.copy(), ongrid=ongrid.astype(float), bat=bat.copy())
         t0 = time.time(); hr_, mon, sysh = run_hourly(HL, st, year, A.hours, np.array([DISTRICTS.index(d) for d in district]), w)
         hourly.append(hr_)
@@ -545,7 +617,8 @@ def run(key, sc, base_income_path, want_hours=True):
         nonoil_gdp = NONOIL_GDP_2026 * (1 + NONOIL_REAL_WAGE_GROWTH) ** (t - 2026) * (w.sum() / W0)
         app = min(0.25, DUTCH_KAPPA * spend_new / nonoil_gdp)
         PT = 1 / (TRADABLE_SHARE_CPI + (1 - TRADABLE_SHARE_CPI) * (1 + app)); PN = PT * (1 + app)
-        w *= np.array([1 + HH_GROWTH[d] for d in district])
+        if DEMOG: demography_step(t)
+        else: w *= np.array([1 + HH_GROWTH[d] for d in district])
         if sc['oil'] and t >= 2028:
             mob = 0.01 * min(1, spend_new / (0.35 * 1.4e9 * SRD_PER_USD_2026))
             hhjob = np.bincount(ph, weights=emp, minlength=nH)
@@ -555,7 +628,7 @@ def run(key, sc, base_income_path, want_hours=True):
             pick = rng.choice(dest, len(mv)); district[mv] = district[pick]; resort[mv] = resort[pick]
             inkind0[mv] *= 0.5
             pool_inactive[np.isin(ph, mv) & (age >= 20) & (age < 60)] = True
-        Wbar = w.mean(); demand = {}
+        Wbar = 1.0 if DEMOG else w.mean(); demand = {}     # people each simulated person stands for
         if sc['oil']:
             avg = lambda s: np.mean(sec_earn[s]) * wage_idx[s] * 12
             demand['construction'] = U['investment'] * spend_new * LABOUR_SHARE['investment'] / avg('construction')
@@ -617,7 +690,7 @@ def run(key, sc, base_income_path, want_hours=True):
             new_solar = P.adopt(kwp > 0, roof_ok, rank, solar_draw, t)
             kwp[new_solar] = P.system_kwp(kwh[new_solar]); solar_year[new_solar] = t
             if sc.get('battery'): bat[new_solar] = P.BATTERY_KWH
-        kwh *= (np.maximum(inc, 1) / np.maximum(prev_hh, 1)) ** 0.3
+        kwh *= np.where(prev_hh > 0, (np.maximum(inc, 1) / np.maximum(prev_hh, 1)) ** 0.3, 1.0)   # new households: from next year
         prev_hh = inc.copy()
         inc, nat, e, sold, inf, rem, tr = record(str(t), PT, PN)
         prev_inc = (inc * w).sum()
