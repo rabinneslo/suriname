@@ -10,7 +10,7 @@ up to; "official" is the source in the last column. Money in SRD, 2026 prices.
 | Households | 171,715 | 171,715 | Census 2024 (by construction) |
 | People | 627,152 | 627,152 (private households) | Census 2024 (by construction) |
 | People in poverty | 17.1% | about 17% | Survey of Living Conditions 2022 (calibrated) |
-| Electricity peak (system) | ~280 MW | 280-290 MW | EBS / EAS 2025-2026 (calibrated) |
+| Electricity peak (system) | 252 MW | 280-290 MW | EBS / EAS 2025-2026: 282 MW before the population step; needs recalibrating |
 | Vehicles a day, Wijdenbosch bridge | ~29,000 | ~26,800 | press reports |
 | Child allowance (AKB) | 0.28 bn | 0.29 bn | Budget 2026, Social Affairs 12404 |
 | AOV paid to households | 3.34 bn | 3.34 bn (AOV fund) | Budget 2026, Social Affairs 12403 |

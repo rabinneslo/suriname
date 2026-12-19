@@ -5,3 +5,5 @@ web/dist
 web/.angular
 **/__pycache__
 **/.pytest_cache
+sim/core/target
+sim/core/dist

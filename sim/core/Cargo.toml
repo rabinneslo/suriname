@@ -1,0 +1,18 @@
+[package]
+name = "simcore"
+version = "0.1.0"
+edition = "2021"
+description = "The simulation's hourly day loop in Rust (same results as the numba kernel in sim.py, run in parallel)"
+
+[lib]
+name = "simcore"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.23", features = ["extension-module", "abi3-py311"] }
+numpy = "0.23"
+rayon = "1.10"
+
+[profile.release]
+lto = true
+codegen-units = 1
