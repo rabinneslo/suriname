@@ -126,6 +126,15 @@ needs to place all ~140,000 cars at home, driving or parked for any minute. Zoom
 Big answers go to the browser as Apache Arrow (`format=arrow` on `/traffic` and `/cars`): road loads and car routes
 as typed columns, the rest as JSON in the metadata; about 40% smaller than JSON for the cars, and read without parsing.
 
+## Taxes and the state budget (`sim/budget.py`)
+
+Households pay wage and income tax (the law's schedule: tax-free SRD 108,000 a year, then 8 / 18 / 28 / 38%), VAT (10%)
+and fuel excise; the state pays wages, AOV, child allowance, assistance and the electricity subsidy, and interest. 2026
+starts at the budget law (Wet Staatsbegroting 2026); later years move with the households and the oil money. Extra tax
+revenue the oil boom brings in (compared with no oil, a year later) is spent the same way as the oil money. The budget
+lines are in the national results (`budget_*`) and on the Overview tab. How the model compares with official figures:
+[docs/validation.md](docs/validation.md).
+
 ## One set of numbers across the models
 
 * **Car trips.** The household simulation (`sim/sim.py`) makes about 290,000 car trips on a weekday in 2026; the
