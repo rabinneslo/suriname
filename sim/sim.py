@@ -31,6 +31,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument('src'); ap.add_argument('out')
 ap.add_argument('--hours', default='sample', choices=['sample', 'full', 'off'])
 ap.add_argument('--scenarios', default='no_oil,oil_balanced,oil_spend_more,oil_balanced_solar')
+ap.add_argument('--battery-mode', default='grid', choices=P.BATTERY_MODES, help='how home batteries are used (see power.py)')
 ap.add_argument('--tariff', default='decree_115', choices=P.TARIFF_DESIGNS, help='how rooftop solar is billed (see power.py)')
 ap.add_argument('--years', default='2027-2035')
 ap.add_argument('--seed', type=int, default=1)
@@ -60,6 +61,9 @@ SCENARIOS = {
     'oil_spend_more': dict(label='Oil money, most spent', oil=True, save=0.15, debt=0.05, spend=0.80, uses=USES),
     # as oil_balanced, plus rooftop solar bought by owner-occupiers with higher incomes (uptake rules in power.py)
     'oil_balanced_solar': dict(label='Oil money, half saved + rooftop solar', oil=True, save=0.50, debt=0.15, spend=0.35, uses=USES, solar=True),
+    # the same, and every new solar household also gets a home battery that is emptied in the evening (power.py)
+    'oil_balanced_solar_battery': dict(label='Oil money, half saved + rooftop solar + home batteries', oil=True, save=0.50, debt=0.15,
+                                       spend=0.35, uses=USES, solar=True, battery=True),
 }
 
 # ------------------------------------------------------------------------------------------------ hourly inputs
@@ -135,10 +139,15 @@ def _blk(act, trips, dep, tv, s, length, code):
 def day_kernel(seed, dtype, school_on, heat, hstart, order, pdist, pw, emp, gov, p_att, shift_p, shift_draw, commute,
                student, wake, sleep, age, away, mode, air, scale, hdist, hw,
                kw_base, kw_awake, kw_evening, kw_air_night, kw_air_day, err_worker, err_other,
-               kwp, sol, ongrid, hh_kw, hh_imp, hh_exp, dist_kw, dist_act, dist_trips, dist_grid, dist_solar):
+               kwp, sol, ongrid, bat, bat_kw, bat_eff, bat_from, bat_to, bat_grid,
+               hh_kw, hh_imp, hh_exp, hh_imp0, hh_exp0, dist_kw, dist_act, dist_trips, dist_grid, dist_solar, dist_bat):
     """One day for all households. dtype 0 weekday, 1 Saturday, 2 Sunday. Adds into the dist_* arrays.
     Rooftop solar (kwp kWp, sol = kW per kWp by hour) is netted hour by hour: hh_imp / hh_exp are the day's kWh from and
-    to the grid; dist_grid is the grid households' net load, dist_solar the panels' output."""
+    to the grid; dist_grid is the grid households' net load, dist_solar the panels' output.
+    Home batteries (bat kWh; bat_kw kW; bat_eff round trip) start the day empty, store the panels' surplus and give it
+    back from hour bat_from: with bat_grid evenly over the hours up to bat_to, also into the grid; otherwise only to
+    cover the house's own use, until empty. hh_imp0 / hh_exp0: the same day
+    without the battery; dist_bat: battery output (discharge minus charge)."""
     np.random.seed(seed)
     act = np.zeros(24, np.int64); trips = np.zeros(24, np.int64)
     awake_c = np.zeros(24); any_c = np.zeros(24)
@@ -181,7 +190,7 @@ def day_kernel(seed, dtype, school_on, heat, hstart, order, pdist, pw, emp, gov,
                 if a <= 1: any_c[k] += 1
                 dist_act[pd_, k, a] += w_
                 if trips[k] > 0: dist_trips[pd_, k, m_] += w_ * trips[k]
-        tot = 0.0; hd = hdist[h]; imp = 0.0; exp = 0.0
+        tot = 0.0; hd = hdist[h]; imp = 0.0; exp = 0.0; imp0 = 0.0; exp0 = 0.0; soc = 0.0
         for k in range(24):
             hr = k + 0.5
             ev = 1.0 if (hr >= 18 and hr < 23) else 0.0
@@ -195,11 +204,24 @@ def day_kernel(seed, dtype, school_on, heat, hstart, order, pdist, pw, emp, gov,
             dist_kw[hd, k] += kw * hw[h]
             if ongrid[h] > 0:
                 gen = kwp[h] * sol[k]; net = kw - gen
+                if net > 0: imp0 += net
+                else: exp0 -= net
+                b = 0.0
+                if bat[h] > 0:
+                    if bat_grid and k >= bat_from and k < bat_to:  # programme: spread over the window, export allowed
+                        b = min(bat_kw, soc / (bat_to - k)); soc -= b
+                    elif net < 0:                                  # store the surplus
+                        c = min(-net, bat_kw, (bat[h] - soc) / bat_eff)
+                        soc += c * bat_eff; b = -c
+                    elif not bat_grid and k >= bat_from:           # own use only, until empty
+                        b = min(net, bat_kw, soc); soc -= b
+                    net += -b
                 if net > 0: imp += net
                 else: exp -= net
                 dist_grid[hd, k] += net * hw[h]
                 dist_solar[hd, k] += gen * hw[h]
-        hh_kw[h] = tot; hh_imp[h] = imp; hh_exp[h] = exp
+                dist_bat[hd, k] += b * hw[h]
+        hh_kw[h] = tot; hh_imp[h] = imp; hh_exp[h] = exp; hh_imp0[h] = imp0; hh_exp0[h] = exp0
 
 def year_days(year, mode):
     """(date, weight) pairs: every day, or 1 weekday + Saturday + Sunday per month weighted to the month."""
@@ -252,22 +274,26 @@ class Hourly:
         self.st = st
         self.order = np.argsort(ph, kind='stable'); self.hstart = np.searchsorted(ph[self.order], np.arange(nH + 1))
 
-    def day(self, date, scale, hw, hdist, pdist, pw, kwp=None, cloud=1.0):
+    def day(self, date, scale, hw, hdist, pdist, pw, kwp=None, cloud=1.0, bat=None):
         """One day for every person via the compiled kernel -> household kWh that day (use, from grid, to grid),
         district x hour tallies."""
         st = self.st; wd = date.weekday(); dtype = 0 if wd < 5 else (1 if wd == 5 else 2)
         ND = len(DISTRICTS)
         hh_kw = np.zeros(nH); dist_kw = np.zeros((ND, 24)); dist_act = np.zeros((ND, 24, 7)); dist_trips = np.zeros((ND, 24, 4))
         hh_imp = np.zeros(nH); hh_exp = np.zeros(nH); dist_grid = np.zeros((ND, 24)); dist_solar = np.zeros((ND, 24))
+        hh_imp0 = np.zeros(nH); hh_exp0 = np.zeros(nH); dist_bat = np.zeros((ND, 24))
         if kwp is None: kwp = np.zeros(nH)
+        if bat is None: bat = np.zeros(nH)
         sol = P.solar_day(date.month, cloud)
         seed = int(self.rng.integers(1 << 30))
         day_kernel(seed, dtype, dtype == 0 and date.month not in SCHOOL_HOLIDAY_MONTHS, HEAT[date.month], self.hstart, self.order,
                    pdist, pw, st['emp'], st['gov'], self.p_att[['Wk', 'Sat', 'Sun'][dtype]], self.shift_p, self.shift_draw, self.commute,
                    self.student, self.wake, self.sleep, self.age, self.away, self.mode, st['air'], scale, hdist, hw,
                    KW_BASE, KW_AWAKE, KW_EVENING, KW_AIRCO_NIGHT, KW_AIRCO_DAY, ERRAND_P['worker'], ERRAND_P['other'],
-                   kwp, sol, st['ongrid'], hh_kw, hh_imp, hh_exp, dist_kw, dist_act, dist_trips, dist_grid, dist_solar)
-        return dict(hh_kw=hh_kw, hh_imp=hh_imp, hh_exp=hh_exp, kw=dist_kw, act=dist_act, trips=dist_trips, grid=dist_grid, solar=dist_solar,
+                   kwp, sol, st['ongrid'], bat, P.BATTERY_KW, P.BATTERY_EFF, P.BATTERY_FROM, P.BATTERY_TO, A.battery_mode == 'grid',
+                   hh_kw, hh_imp, hh_exp, hh_imp0, hh_exp0, dist_kw, dist_act, dist_trips, dist_grid, dist_solar, dist_bat)
+        return dict(hh_kw=hh_kw, hh_imp=hh_imp, hh_exp=hh_exp, hh_imp0=hh_imp0, hh_exp0=hh_exp0, kw=dist_kw, act=dist_act,
+                    trips=dist_trips, grid=dist_grid, solar=dist_solar, bat=dist_bat,
                     dtype=dtype, sol=sol)
 
     def _block(self, act, trips, who, dep, travel, start, length, code):
@@ -293,24 +319,26 @@ def run_hourly(HL, st, year, mode, hh_dist_code, w):
         raw += wt * HL.day(d, one, w, hh_dist_code, pdist, pw)['hh_kw']
     scale = st['kwh'] * 12 / np.maximum(raw, 1e-9)
     use = days if mode == 'sample' else year_days(year, 'full')
-    parts = []; imp = np.zeros(nH); exp = np.zeros(nH); gen = np.zeros(nH); sysh = []; wsum = 0.0
+    parts = []; imp = np.zeros(nH); exp = np.zeros(nH); imp0 = np.zeros(nH); exp0 = np.zeros(nH); gen = np.zeros(nH); sysh = []; wsum = 0.0
     crng = np.random.default_rng(A.seed * 1000 + year)        # sunshine: the same days in every scenario
     ND = len(DISTRICTS); dn = np.repeat(np.array(DISTRICTS), 24); hr = np.tile(np.arange(24), ND)
     for d, wt in use:
-        r = HL.day(d, scale, w, hh_dist_code, pdist, pw, st['kwp'], P.cloud_factor(crng))
+        r = HL.day(d, scale, w, hh_dist_code, pdist, pw, st['kwp'], P.cloud_factor(crng), st['bat'])
         imp += wt * r['hh_imp']; exp += wt * r['hh_exp']; gen += wt * st['kwp'] * r['sol'].sum(); wsum += wt
+        imp0 += wt * r['hh_imp0']; exp0 += wt * r['hh_exp0']
         dtyp = 'weekday' if d.weekday() < 5 else 'saturday' if d.weekday() == 5 else 'sunday'
         c = {'year': np.full(ND * 24, year), 'date': [d] * (ND * 24), 'hour': hr, 'day_type': [dtyp] * (ND * 24),
              'days_represented': np.full(ND * 24, wt), 'district': dn, 'electricity_mwh': r['kw'].ravel() / 1000,
-             'solar_mwh': r['solar'].ravel() / 1000, 'grid_mwh': r['grid'].ravel() / 1000}
+             'solar_mwh': r['solar'].ravel() / 1000, 'grid_mwh': r['grid'].ravel() / 1000, 'battery_mwh': r['bat'].ravel() / 1000}
         for a, nm in enumerate(ACTS): c[nm] = r['act'][:, :, a].ravel()
         for m_, nm in enumerate(('car_trips', 'moped_trips', 'bus_passenger_trips')): c[nm] = r['trips'][:, :, m_].ravel()
         parts.append(pl.DataFrame(c))
         nr = P.nonres_mw(r['dtype'], HEAT[d.month], year)
-        res_gross = (r['grid'] + r['solar']).sum(0) / 1000; sol_mw = r['solar'].sum(0) / 1000
-        sysh += [{'hour': k, 'res_gross_mw': res_gross[k], 'solar_mw': sol_mw[k], 'nonres_mw': nr[k]} for k in range(24)]
+        res_net = r['grid'].sum(0) / 1000; sol_mw = r['solar'].sum(0) / 1000; bat_mw = r['bat'].sum(0) / 1000
+        res_gross = res_net + sol_mw + bat_mw
+        sysh += [{'hour': k, 'res_gross_mw': res_gross[k], 'solar_mw': sol_mw[k], 'battery_mw': bat_mw[k], 'nonres_mw': nr[k]} for k in range(24)]
     # the day weights add up to the days of the year: yearly kWh / 12 = an average month
-    return pl.concat(parts), dict(imp=imp / 12, exp=exp / 12, gen=gen / 12), sysh
+    return pl.concat(parts), dict(imp=imp / 12, exp=exp / 12, imp0=imp0 / 12, exp0=exp0 / 12, gen=gen / 12), sysh
 
 # ------------------------------------------------------------------------------------------------ economic loop
 def hourly_profile(hr):
@@ -318,7 +346,7 @@ def hourly_profile(hr):
     return (hr.filter(pl.col('day_type') != 'saturday')
             .group_by(['year', 'day_type', 'district', 'hour'])
             .agg([(pl.col(c) * pl.col('days_represented')).sum() / pl.col('days_represented').sum() for c in
-                  ['electricity_mwh', 'solar_mwh', 'grid_mwh'] + ACTS + ['car_trips', 'moped_trips', 'bus_passenger_trips']])
+                  ['electricity_mwh', 'solar_mwh', 'grid_mwh', 'battery_mwh'] + ACTS + ['car_trips', 'moped_trips', 'bus_passenger_trips']])
             .sort(['year', 'day_type', 'district', 'hour']))
 
 def emit(line):
@@ -355,6 +383,7 @@ def run(key, sc, base_income_path, want_hours=True):
     roof_ok = P.eligible_roof(hcol('tenure'), hcol('dwelling_type'), ongrid)
     solar_draw = np.random.default_rng(A.seed + 7).random(nH)
     solar_year = np.where(kwp > 0, 2026, 0)
+    bat = np.zeros(nH)                                                # home battery, kWh
     power_stats = {}
     fuel_new_car = {d: fuel[(district == d) & (ncar > 0)].mean() for d in DISTRICTS}
     social_clients = (hcol('fbhh') > 0) | (hcol('fbmmeb') > 0) | hcol('kkv_eligible').astype(bool)
@@ -466,6 +495,8 @@ def run(key, sc, base_income_path, want_hours=True):
              'small_scale_gold_activity_idx': round(100 * ((ssg & emp) @ pw) / ssg0, 1),
              'solar_households': int(round(((kwp > 0) * w).sum())), 'solar_mwp': round(float((kwp * w).sum()) / 1000, 1),
              'solar_investment_usd_mn': round(float((kwp * w).sum()) * 1000 * P.COST_USD_PER_WP / 1e6, 1),
+             'battery_households': int(round(((bat > 0) * w).sum())), 'battery_mwh': round(float((bat * w).sum()) / 1000, 1),
+             'battery_investment_usd_mn': round(float((bat * w).sum()) * P.BATTERY_USD_PER_KWH / 1e6, 1),
              **power_stats.get(year, {})})
         if want_hours: emit({'scenario': key, 'kind': 'national', 'year': year, 'row': nat_rows[-1]})
 
@@ -473,18 +504,22 @@ def run(key, sc, base_income_path, want_hours=True):
     def hourly_year(year):
         if HL is None: return
         st = dict(emp=emp.copy(), sec=sec, gov=(gov | govany), ssg=ssg, ph=ph, air=air.astype(float), kwh=kwh.copy(), ncar=ncar, moped=moped,
-                  kwp=kwp.copy(), ongrid=ongrid.astype(float))
+                  kwp=kwp.copy(), ongrid=ongrid.astype(float), bat=bat.copy())
         t0 = time.time(); hr_, mon, sysh = run_hourly(HL, st, year, A.hours, np.array([DISTRICTS.index(d) for d in district]), w)
         hourly.append(hr_)
         print(f'  {key} {year} hourly ({A.hours}) {time.time() - t0:.0f}s', flush=True)
         nonres = P.NONRES_SALES_GWH_2026 * (1 + P.NONRES_GROWTH) ** (year - 2026)
         g = P.grid_summary(sysh)
         effects = {d: P.price_effect(kwh, mon['imp'], mon['exp'], mon['gen'], w, ongrid, nonres, d, kwp=kwp) for d in P.TARIFF_DESIGNS}
+        bat_econ = P.battery_economics(mon['imp0'], mon['exp0'], mon['imp'], mon['exp'], bat, w, A.tariff)
+        if g.get('battery_peak_relief_mw', 0) > 0:
+            bat_econ['battery_usd_per_kw_peak'] = round(float((bat * w).sum()) * P.BATTERY_USD_PER_KWH / (1000 * g['battery_peak_relief_mw']))
+            bat_econ['new_plant_usd_per_kw'] = P.NEW_CAPACITY_USD_PER_KW
         main_ = effects[A.tariff]
         power_stats[year] = {**g, 'residential_sales_gwh': round(12 * float((mon['imp'] * w * ongrid).sum()) / 1e6),
                              'nonres_sales_gwh': round(nonres), 'solar_gwh': round(12 * float((mon['gen'] * w).sum()) / 1e6, 1),
                              'solar_exported_gwh': round(12 * float((mon['exp'] * w).sum()) / 1e6, 1),
-                             'tariff_design': A.tariff, **{k: v for k, v in main_.items() if k != 'design'},
+                             'tariff_design': A.tariff, **{k: v for k, v in main_.items() if k != 'design'}, **bat_econ,
                              **{f'{d}_{k}': effects[d][k] for d in P.TARIFF_DESIGNS if d != A.tariff
                                 for k in ('state_cost_change_srd_mn', 'cost_recovery_price_rise_pct', 'median_non_solar_extra_srd_month')}}
         if want_hours:
@@ -578,6 +613,7 @@ def run(key, sc, base_income_path, want_hours=True):
             rank = (np.argsort(np.argsort(lnpc)) + 0.5) / nH
             new_solar = P.adopt(kwp > 0, roof_ok, rank, solar_draw, t)
             kwp[new_solar] = P.system_kwp(kwh[new_solar]); solar_year[new_solar] = t
+            if sc.get('battery'): bat[new_solar] = P.BATTERY_KWH
         kwh *= (np.maximum(inc, 1) / np.maximum(prev_hh, 1)) ** 0.3
         prev_hh = inc.copy()
         inc, nat, e, sold, inf, rem, tr = record(str(t), PT, PN)

@@ -73,4 +73,5 @@ def test_parse_progress_line_handles_partial_and_valid_lines():
 def test_solar_rows_and_columns():
     assert solar_rows([5, 7], 2030, 3) == [(3, 5, 2030), (3, 7, 2030)]
     assert 'solar_pct' in AREA_COLS and {'solar_mwh', 'grid_mwh'} <= set(HOURLY_COLS)
-    assert 'oil_balanced_solar' in SCENARIO_LABELS
+    assert 'oil_balanced_solar' in SCENARIO_LABELS and 'oil_balanced_solar_battery' in SCENARIO_LABELS
+    assert 'battery_mwh' in HOURLY_COLS

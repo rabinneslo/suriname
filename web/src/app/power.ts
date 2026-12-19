@@ -4,7 +4,7 @@ import { periodLabel } from './metrics';
 
 /** Electricity and rooftop solar panel: chart series and figures from the national rows of one run. */
 
-export const POWER_COLORS = { peak: '#dc2626', noSolar: '#9ca3af', midday: '#f59e0b', capacity: '#111827' };
+export const POWER_COLORS = { peak: '#dc2626', solarOnly: '#fca5a5', noSolar: '#9ca3af', midday: '#f59e0b', capacity: '#111827' };
 
 const has = (r: NationalRow) => r.system_peak_mw !== undefined && r.system_peak_mw !== null;
 
@@ -20,6 +20,11 @@ export function peakSeries(rows: NationalRow[]): Series[] {
   ];
   if (rs.some((r) => (r.solar_mwp ?? 0) > 0 && r.midday_peak_mw_no_solar !== r.midday_peak_mw)) {
     out.splice(2, 0, { name: 'Midday peak without solar', color: POWER_COLORS.noSolar, points: pt('midday_peak_mw_no_solar') });
+  }
+  if (rs.some((r) => (r.battery_peak_relief_mw ?? 0) > 0)) {
+    // years before the first battery have no separate solar-only figure: it equals the peak then
+    const pts = rs.map((r) => ({ x: String(r.year), y: Number(r.system_peak_mw_solar_only ?? r.system_peak_mw) }));
+    out.splice(1, 0, { name: 'Peak without batteries', color: POWER_COLORS.solarOnly, points: pts });
   }
   return out;
 }
@@ -50,6 +55,18 @@ export function powerStats(r: NationalRow | null): [string, string][] {
     ['Midday peak', `${n0(r.midday_peak_mw)} MW (without solar ${n0(r.midday_peak_mw_no_solar)} MW)`],
     ['Shortfall against firm capacity', `${n0(r.shortfall_mw)} MW of ${n0(r.firm_capacity_mw)} MW (without solar ${n0(r.shortfall_mw_no_solar)} MW)`],
     ['Household sales', `${n0(r.residential_sales_gwh)} GWh, business ${n0(r.nonres_sales_gwh)} GWh`],
+    ...batteryStats(r),
+  ];
+}
+
+/** Home batteries: size, what they take off the peak, cost per kW against a new plant, and the owner's bill. */
+export function batteryStats(r: NationalRow | null): [string, string][] {
+  if (!r || !(r.battery_households ?? 0)) return [];
+  return [
+    ['Home batteries', `${n0(r.battery_households)} (${n0(r.battery_mwh, 1)} MWh, USD ${n0(r.battery_investment_usd_mn, 1)} mn)`],
+    ['Peak taken off by batteries', `${n0(r.battery_peak_relief_mw)} MW (peak without them ${n0(r.system_peak_mw_solar_only)} MW)`],
+    ['Battery cost per kW of peak', `USD ${n0(r.battery_usd_per_kw_peak)} (new plant about USD ${n0(r.new_plant_usd_per_kw)})`],
+    ['Battery owner\'s bill', `${signed(-(r.battery_saving_srd_month ?? 0), 0)} SRD a month (surplus already earns the tariff or more)`],
   ];
 }
 
@@ -71,9 +88,13 @@ export function verdict(r: NationalRow | null): string {
   if (!r || !has(r) || !(r.solar_households ?? 0)) return '';
   const midday = (r.midday_peak_mw_no_solar ?? 0) - (r.midday_peak_mw ?? 0);
   const relief = r.peak_relief_mw ?? 0;
-  const grid = relief > 0
-    ? `Solar lowers the peak by ${relief} MW.`
-    : `Solar lowers the midday load by ${midday} MW but not the peak at ${hour(r.system_peak_hour)}, after sunset, so the shortfall stays.`;
+  const bat = r.battery_peak_relief_mw ?? 0;
+  const solarOnly = relief - bat;
+  const grid = bat > 0
+    ? `Solar alone lowers the midday load by ${midday} MW but ${solarOnly > 0 ? `the peak by only ${solarOnly} MW` : 'not the evening peak'}; home batteries take ${bat} MW off the peak at ${hour(r.system_peak_hour)}, so the shortfall is ${n0(r.shortfall_mw)} MW instead of ${n0(r.shortfall_mw_no_solar)} MW.`
+    : relief > 0
+      ? `Solar lowers the peak by ${relief} MW.`
+      : `Solar lowers the midday load by ${midday} MW but not the peak at ${hour(r.system_peak_hour)}, after sunset, so the shortfall stays.`;
   const state = (r.state_cost_change_srd_mn ?? 0) < 0
     ? `With today's tariffs (below cost) it saves the state SRD ${n0(-(r.state_cost_change_srd_mn ?? 0))} mn a year`
     : `With today's tariffs it costs the state SRD ${n0(r.state_cost_change_srd_mn)} mn a year`;

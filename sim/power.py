@@ -63,6 +63,18 @@ ROOF_DWELLINGS = ('detached', 'semi_detached', 'with_business')
 SOLAR_MAX, SOLAR_MID, SOLAR_WIDTH = 0.40, 0.85, 0.04
 SOLAR_START, SOLAR_FULL = 2027, 2035  # uptake grows linearly from 1/9 of the 2035 level in 2027
 
+# ---------------------------------------------------------------- home batteries (scenario oil_balanced_solar_battery)
+BATTERY_KWH = 10.0                    # GUESS: one common home battery
+BATTERY_KW = 5.0                      # GUESS: its inverter
+BATTERY_EFF = 0.90                    # round trip (lithium iron phosphate)
+BATTERY_FROM, BATTERY_TO = 17, 21     # evening window (EAS: tightest 19:00-21:00; the model's peak is 18:00-19:00)
+BATTERY_MODES = ('grid', 'own')       # grid: an EBS programme empties the battery evenly over the window, into the grid
+                                      #       if the house needs less (GUESS: such a programme exists)
+                                      # own:  the battery only covers the house's own use from 17:00 until empty
+# on its own a household gains nothing from a battery: every design pays at least the tariff for surplus (see tests)
+BATTERY_USD_PER_KWH = 450.0           # GUESS: installed, 2026
+NEW_CAPACITY_USD_PER_KW = 1100.0      # GUESS: new engine or gas-turbine plant, for comparison with what batteries cost per kW of peak
+
 
 def calibration_factor(kwh_month: np.ndarray, grid: np.ndarray, target_gwh: float = RESIDENTIAL_SALES_GWH_2026) -> float:
     """Factor on every household's kWh so the grid households together buy the residential sales target."""
@@ -171,8 +183,8 @@ def price_effect(use: np.ndarray, imp: np.ndarray, exp: np.ndarray, gen: np.ndar
     has = s > 0
     bill0 = bill(u, np.zeros_like(u), design); bill1 = bill(i, e, design)
     lost = 12 * float(((bill0 - bill1) * ww).sum())                                      # SRD/yr
-    self_use = np.maximum(s - e, 0)
-    avoided_kwh = 12 * float(((self_use / (1 - LOSSES) + e) * ww).sum())                # generated kWh no longer needed
+    own = np.maximum(u - i, 0)                                                          # use not bought (panels, battery)
+    avoided_kwh = 12 * float(((own / (1 - LOSSES) + e) * ww).sum())                     # generated kWh no longer needed
     avoided = avoided_kwh * AVOIDED_COST
     sub0 = subject_subsidy(u) if subsidy else np.zeros_like(u)
     sub1 = subject_subsidy(billed_kwh(i, e, design)) if subsidy else np.zeros_like(u)
@@ -208,6 +220,25 @@ def payback_years(kwp: np.ndarray, saving_month: np.ndarray, w: np.ndarray) -> f
     return round(cost / saving, 1) if saving > 0 else None
 
 
+def battery_economics(imp0: np.ndarray, exp0: np.ndarray, imp: np.ndarray, exp: np.ndarray, bat: np.ndarray, w: np.ndarray,
+                      design: str = 'decree_115') -> dict:
+    """What the battery does to its owner's bill: monthly kWh from / to the grid without (imp0, exp0) and with it."""
+    has = bat > 0
+    if not has.any():
+        return {}
+    ww = w[has]; n = float(ww.sum())
+    saving = bill(imp0[has], exp0[has], design) - bill(imp[has], exp[has], design)
+    per = float((saving * ww).sum()) / n
+    cost = float((bat[has] * ww).sum()) * BATTERY_USD_PER_KWH * SRD_PER_USD
+    out = {'battery_saving_srd_month': round(per),
+           'battery_payback_years': round(cost / (12 * per * n), 1) if per > 0 else None}
+    for other in TARIFF_DESIGNS:
+        if other != design:
+            s2 = bill(imp0[has], exp0[has], other) - bill(imp[has], exp[has], other)
+            out[f'{other}_battery_saving_srd_month'] = round(float((s2 * ww).sum()) / n)
+    return out
+
+
 def nonres_day(dtype: int, month_heat: float) -> np.ndarray:
     """Business, government and industry load in each hour, relative to its yearly average (GUESS shape): offices,
     shops and airco between 8 and 17 on weekdays, a flatter base of industry, pumps and street lights."""
@@ -227,9 +258,11 @@ def nonres_mw(dtype: int, month_heat: float, year: int) -> np.ndarray:
 
 def grid_summary(hours: list[dict], capacity_mw: float = FIRM_CAPACITY_MW) -> dict:
     """System load at the power plants per simulated hour: households' net grid load + business load, plus losses.
-    hours: dicts with res_gross_mw (grid households' use), solar_mw (rooftop output), nonres_mw, hour."""
+    hours: dicts with res_gross_mw (grid households' use), solar_mw (rooftop output), battery_mw (home batteries' output,
+    negative while charging; optional), nonres_mw, hour."""
     gross = np.array([(d['res_gross_mw'] + d['nonres_mw']) / (1 - LOSSES) for d in hours])
-    net = np.array([(d['res_gross_mw'] - d['solar_mw'] + d['nonres_mw']) / (1 - LOSSES) for d in hours])
+    sol_only = np.array([(d['res_gross_mw'] - d['solar_mw'] + d['nonres_mw']) / (1 - LOSSES) for d in hours])
+    net = sol_only - np.array([d.get('battery_mw', 0.0) for d in hours]) / (1 - LOSSES)
     hr = np.array([d['hour'] for d in hours])
     eve = (hr >= 18) & (hr < 22); mid = (hr >= 10) & (hr < 16)
     out = {'system_peak_mw_no_solar': round(float(gross.max())), 'system_peak_mw': round(float(net.max())),
@@ -241,4 +274,8 @@ def grid_summary(hours: list[dict], capacity_mw: float = FIRM_CAPACITY_MW) -> di
     out['shortfall_mw'] = round(max(0.0, out['system_peak_mw'] - capacity_mw))
     out['shortfall_mw_no_solar'] = round(max(0.0, out['system_peak_mw_no_solar'] - capacity_mw))
     out['peak_relief_mw'] = out['system_peak_mw_no_solar'] - out['system_peak_mw']
+    if any(d.get('battery_mw', 0.0) for d in hours):
+        out['system_peak_mw_solar_only'] = round(float(sol_only.max()))
+        out['battery_peak_relief_mw'] = out['system_peak_mw_solar_only'] - out['system_peak_mw']
+        out['evening_peak_mw_solar_only'] = round(float(sol_only[eve].max())) if eve.any() else None
     return out

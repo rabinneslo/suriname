@@ -1,7 +1,8 @@
 import re
 
 SCENARIOS = {'no_oil': 'No oil', 'oil_balanced': 'Oil money, half saved', 'oil_spend_more': 'Oil money, most spent',
-             'oil_balanced_solar': 'Oil money, half saved + rooftop solar'}
+             'oil_balanced_solar': 'Oil money, half saved + rooftop solar',
+             'oil_balanced_solar_battery': 'Oil money, half saved + rooftop solar + home batteries'}
 HOURS = ('off', 'sample', 'full')
 METRICS = ('households', 'persons', 'income_pp_month', 'median_hh_income', 'median_inc_pp', 'poverty_pct', 'avg_hh_size',
            'kwh_month', 'oil_pct', 'gold_pct', 'gov_pct', 'no_grid_pct', 'persons_poor_pct', 'unemployment_pct', 'airco_pct', 'car_pct', 'solar_pct')

@@ -26,7 +26,7 @@ export class App {
 
   protected readonly areaMetrics = AREA_METRICS;
   protected readonly hourlyMetrics = HOURLY_METRICS;
-  protected readonly scenarioIds: Scenario[] = ['no_oil', 'oil_balanced', 'oil_spend_more', 'oil_balanced_solar'];
+  protected readonly scenarioIds: Scenario[] = ['no_oil', 'oil_balanced', 'oil_spend_more', 'oil_balanced_solar', 'oil_balanced_solar_battery'];
   protected readonly scenarioLabel = SCENARIO_LABEL;
   protected readonly periodLabel = periodLabel;
   protected readonly hours = Array.from({ length: 24 }, (_, i) => i);

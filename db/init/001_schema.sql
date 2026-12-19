@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS income_bins (
 CREATE TABLE IF NOT EXISTS hourly_profile (
   run_id int NOT NULL REFERENCES runs ON DELETE CASCADE,
   period text NOT NULL, day_type text NOT NULL, district text NOT NULL, hour smallint NOT NULL,
-  electricity_mwh real, solar_mwh real, grid_mwh real, home_asleep real, home_awake real, travel real, work real, school real, out real, away_gold_camp real,
+  electricity_mwh real, solar_mwh real, grid_mwh real, battery_mwh real, home_asleep real, home_awake real, travel real, work real, school real, out real, away_gold_camp real,
   car_trips real, moped_trips real, bus_passenger_trips real,
   PRIMARY KEY (run_id, period, day_type, district, hour)
 );
@@ -125,6 +125,7 @@ CREATE TABLE IF NOT EXISTS zones (
 ALTER TABLE area_results ADD COLUMN IF NOT EXISTS solar_pct real;
 ALTER TABLE hourly_profile ADD COLUMN IF NOT EXISTS solar_mwh real;
 ALTER TABLE hourly_profile ADD COLUMN IF NOT EXISTS grid_mwh real;
+ALTER TABLE hourly_profile ADD COLUMN IF NOT EXISTS battery_mwh real;   -- home batteries' output (negative = charging)
 -- households with rooftop solar per run: the year the panels went up (2026 = already there)
 CREATE TABLE IF NOT EXISTS run_solar (
   run_id int NOT NULL REFERENCES runs ON DELETE CASCADE,

@@ -161,3 +161,36 @@ def test_grid_summary_midday_peak_is_relieved():
              {'hour': 19, 'res_gross_mw': 120, 'solar_mw': 0, 'nonres_mw': 100}]
     g = P.grid_summary(hours, capacity_mw=500)
     assert g['peak_relief_mw'] > 0 and g['shortfall_mw'] == 0
+
+
+def test_battery_shifts_the_evening_peak():
+    hours = [{'hour': 12, 'res_gross_mw': 100, 'solar_mw': 40, 'battery_mw': -20, 'nonres_mw': 120},
+             {'hour': 18, 'res_gross_mw': 150, 'solar_mw': 0, 'battery_mw': 18, 'nonres_mw': 100}]
+    g = P.grid_summary(hours, capacity_mw=200)
+    assert g['system_peak_mw_solar_only'] == round(250 / (1 - P.LOSSES))
+    assert g['system_peak_mw'] == round(232 / (1 - P.LOSSES))
+    assert g['battery_peak_relief_mw'] == g['system_peak_mw_solar_only'] - g['system_peak_mw'] > 0
+    assert 'battery_peak_relief_mw' not in P.grid_summary([{'hour': 18, 'res_gross_mw': 1, 'solar_mw': 0, 'nonres_mw': 1}])
+
+
+def test_battery_economics_depend_on_the_feed_in_price():
+    # without battery: 300 kWh exported, 500 imported; with it 270 of the 300 come back in the evening (90%)
+    imp0, exp0 = np.array([500.0, 400.0]), np.array([300.0, 0.0])
+    imp, exp = np.array([230.0, 400.0]), np.array([0.0, 0.0])
+    bat, w = np.array([10.0, 0.0]), np.ones(2)
+    e = P.battery_economics(imp0, exp0, imp, exp, bat, w, 'decree_115')
+    # exports earn at least the tariff in every design (115%, fuel cost, or netted 1:1), so storing them only loses the
+    # battery's 10%: the owner never earns the battery back
+    assert e['battery_saving_srd_month'] < 0 and e['battery_payback_years'] is None
+    assert e['net_billing_battery_saving_srd_month'] < 0
+    assert e['battery_saving_srd_month'] < e['net_metering_battery_saving_srd_month'] < 0
+    assert P.battery_economics(imp0, exp0, imp, exp, np.zeros(2), w) == {}
+
+
+def test_avoided_fuel_counts_battery_losses():
+    use = np.array([1000.0]); gen = np.array([600.0]); w = np.full(1, 1000.0); grid = np.ones(1, bool)
+    no_bat = P.price_effect(use, np.array([700.0]), np.array([300.0]), gen, w, grid, 0.0, 'net_billing', subsidy=False)
+    # battery stores the 300 kWh and gives back 270: imports fall by 270, nothing exported
+    with_bat = P.price_effect(use, np.array([430.0]), np.array([0.0]), gen, w, grid, 0.0, 'net_billing', subsidy=False)
+    assert with_bat['avoided_fuel_srd_mn'] == pytest.approx(12000 * 570 / (1 - P.LOSSES) * P.AVOIDED_COST / 1e6, abs=0.05)
+    assert no_bat['avoided_fuel_srd_mn'] == pytest.approx(12000 * (300 / (1 - P.LOSSES) + 300) * P.AVOIDED_COST / 1e6, abs=0.05)

@@ -12,14 +12,15 @@ GROUP = {'public_administration': 'Government', 'education_health': 'Education &
          'hospitality': 'Trade, transport & hospitality', 'administrative_services': 'Other services',
          'other_services': 'Other services', 'household_employer': 'Other services'}
 SCENARIO_LABELS = {'no_oil': 'No oil', 'oil_balanced': 'Oil money, half saved', 'oil_spend_more': 'Oil money, most spent',
-                   'oil_balanced_solar': 'Oil money, half saved + rooftop solar'}
+                   'oil_balanced_solar': 'Oil money, half saved + rooftop solar',
+                   'oil_balanced_solar_battery': 'Oil money, half saved + rooftop solar + home batteries'}
 
 AREA_COLS = ['period', 'level', 'area_id', 'district', 'resort', 'households', 'persons', 'income_pp_month',
              'median_hh_income', 'median_inc_pp', 'poverty_pct', 'avg_hh_size', 'kwh_month', 'oil_pct', 'gold_pct',
              'gov_pct', 'no_grid_pct', 'persons_poor_pct', 'unemployment_pct', 'airco_pct', 'car_pct', 'solar_pct']
 SECTOR_COLS = ['period', 'area_id', 'sector_group', 'households']
 BIN_COLS = ['period', 'area_id', 'bin_from', 'households', 'poor_households']
-HOURLY_COLS = ['period', 'day_type', 'district', 'hour', 'electricity_mwh', 'solar_mwh', 'grid_mwh', 'home_asleep', 'home_awake', 'travel', 'work',
+HOURLY_COLS = ['period', 'day_type', 'district', 'hour', 'electricity_mwh', 'solar_mwh', 'grid_mwh', 'battery_mwh', 'home_asleep', 'home_awake', 'travel', 'work',
                'school', 'out', 'away_gold_camp', 'car_trips', 'moped_trips', 'bus_passenger_trips']
 
 # official OCHA COD admin-2 names -> census resort names used by the population

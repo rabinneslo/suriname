@@ -1,4 +1,4 @@
-export type Scenario = 'no_oil' | 'oil_balanced' | 'oil_spend_more' | 'oil_balanced_solar';
+export type Scenario = 'no_oil' | 'oil_balanced' | 'oil_spend_more' | 'oil_balanced_solar' | 'oil_balanced_solar_battery';
 export type DayType = 'weekday' | 'sunday';
 
 export interface Run {
@@ -56,6 +56,8 @@ export interface HourlyRow {
   solar_mwh?: number | null;
   /** grid households' net load: use minus panel output (negative = feeding in) */
   grid_mwh?: number | null;
+  /** home batteries' output (negative while charging) */
+  battery_mwh?: number | null;
   home_asleep: number;
   home_awake: number;
   travel: number;
@@ -102,6 +104,16 @@ export interface NationalRow {
   median_non_solar_extra_srd_month?: number;
   solar_bill_saving_srd_month?: number;
   solar_payback_years?: number | null;
+  battery_households?: number;
+  battery_mwh?: number;
+  battery_investment_usd_mn?: number;
+  system_peak_mw_solar_only?: number;
+  evening_peak_mw_solar_only?: number;
+  battery_peak_relief_mw?: number;
+  battery_saving_srd_month?: number;
+  battery_payback_years?: number | null;
+  battery_usd_per_kw_peak?: number;
+  new_plant_usd_per_kw?: number;
   [k: string]: string | number | null | undefined;
 }
 

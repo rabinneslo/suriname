@@ -1,5 +1,5 @@
 import { NationalRow } from './models';
-import { peakSeries, powerStats, powerYears, priceStats, rowFor, verdict } from './power';
+import { batteryStats, peakSeries, powerStats, powerYears, priceStats, rowFor, verdict } from './power';
 
 const row = (year: number, over: Partial<NationalRow> = {}): NationalRow => ({
   year, households: 170000, household_electricity_gwh: 720,
@@ -47,5 +47,18 @@ describe('power panel', () => {
     expect(p['State cost, today\'s tariffs']).toBe('−151 SRD mn a year');
     expect(p['Price for others, cost-recovery tariffs']).toBe('+0.98% (median household without panels +23 SRD a month)');
     expect(Object.fromEntries(powerStats(row(2035)))['Peak demand']).toBe('386 MW at 18:00–19:00 (without solar 386 MW)');
+  });
+
+  it('shows what home batteries take off the evening peak', () => {
+    const r = row(2035, { battery_households: 9421, battery_mwh: 94.2, battery_investment_usd_mn: 42.4, system_peak_mw: 364,
+      system_peak_mw_solar_only: 386, battery_peak_relief_mw: 22, peak_relief_mw: 22, shortfall_mw: 154, shortfall_mw_no_solar: 176,
+      battery_saving_srd_month: -152, battery_usd_per_kw_peak: 1927, new_plant_usd_per_kw: 1100 });
+    expect(peakSeries([row(2030), r]).map((s) => s.name)).toContain('Peak without batteries');
+    expect(peakSeries([row(2030), r]).find((s) => s.name === 'Peak without batteries')!.points[0].y).toBe(386);
+    const b = Object.fromEntries(batteryStats(r));
+    expect(b['Peak taken off by batteries']).toBe('22 MW (peak without them 386 MW)');
+    expect(b["Battery owner's bill"]).toContain('+152 SRD a month');
+    expect(verdict(r)).toContain('home batteries take 22 MW off the peak at 18:00–19:00, so the shortfall is 154 MW instead of 176 MW');
+    expect(batteryStats(row(2035))).toEqual([]);
   });
 });
