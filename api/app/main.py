@@ -467,6 +467,21 @@ def households_arrow():
     return r
 
 
+@app.get('/api/geo/buildings.arrow')
+def buildings_arrow():
+    """OpenStreetMap buildings (centre, footprint m2, kind) as columns, for the 3D map."""
+    import pyarrow as pa
+    rows = fetch_all('SELECT lon, lat, area_m2, kind FROM buildings')
+    kinds = sorted({r['kind'] or 'yes' for r in rows})
+    ki = {k: i for i, k in enumerate(kinds)}
+    cols = {'lon': pa.array([r['lon'] for r in rows], pa.float32()), 'lat': pa.array([r['lat'] for r in rows], pa.float32()),
+            'area': pa.array([r['area_m2'] for r in rows], pa.float32()),
+            'kind': pa.array([ki[r['kind'] or 'yes'] for r in rows], pa.int16())}
+    r = arrow.response(cols, {'kinds': kinds})
+    r.headers['Cache-Control'] = 'public, max-age=86400'
+    return r
+
+
 _fleet_cache: dict = {}
 
 

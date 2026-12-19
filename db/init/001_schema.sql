@@ -181,3 +181,8 @@ CREATE TABLE IF NOT EXISTS hourly_day (
   work real, school real, "out" real, away_gold_camp real, car_trips real, moped_trips real, bus_passenger_trips real,
   PRIMARY KEY (run_id, date, district, hour)
 );
+
+-- OpenStreetMap buildings (population/osm_buildings_sur.csv: centre and footprint) for the 3D map
+CREATE TABLE IF NOT EXISTS buildings (
+  lon real NOT NULL, lat real NOT NULL, area_m2 real NOT NULL, kind text
+);

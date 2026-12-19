@@ -6,12 +6,12 @@
  */
 import { Table, tableFromIPC } from 'apache-arrow';
 
-export interface Homes { n: number; lon: Float32Array; lat: Float32Array; cars: Int8Array; ids: Int32Array; }
+export interface Homes { n: number; lon: Float32Array; lat: Float32Array; cars: Int8Array; ids: Int32Array; inc?: Float32Array; }
 export interface Fleet { cars: number; car: Int32Array; hh: Int32Array; destLon: Float32Array; destLat: Float32Array; dep: Uint16Array; arr: Uint16Array; leave: Uint16Array; back: Uint16Array; }
 export interface FleetState { positions: Float32Array; colors: Uint8Array; driving: number; parked: number; home: number; }
 
 const NO_TOUR = 65535;
-export const CAR_COLORS = { driving: [29, 78, 216, 235], parked: [71, 85, 105, 220], home: [96, 165, 250, 90] } as const;
+export const CAR_COLORS = { driving: [29, 78, 216, 230], parked: [100, 116, 139, 70], home: [0, 0, 0, 0] } as const;   // cars at home are not drawn
 
 function col<T>(t: Table, name: string): T {
   return t.getChild(name)!.toArray() as unknown as T;
@@ -19,7 +19,7 @@ function col<T>(t: Table, name: string): T {
 
 export function decodeHomes(buf: ArrayBuffer): Homes {
   const t = tableFromIPC(new Uint8Array(buf));
-  return { n: t.numRows, lon: col(t, 'lon'), lat: col(t, 'lat'), cars: col(t, 'n_car'), ids: col(t, 'hh_id') };
+  return { n: t.numRows, lon: col(t, 'lon'), lat: col(t, 'lat'), cars: col(t, 'n_car'), ids: col(t, 'hh_id'), inc: col(t, 'inc_pc') };
 }
 
 export function decodeFleet(buf: ArrayBuffer): Fleet {

@@ -9,6 +9,7 @@ import { TripsResponse, nearOthers, tripPosition } from './trips';
 import { CarsResponse, carState } from './cars';
 import { decodeCars } from './arrow';
 import { Fleet, FleetState, Homes, decodeFleet, decodeHomes, fleetAt } from './gpu-layer';
+import { Buildings, buildingClasses, decodeBuildings, incomeColor } from './map3d';
 import { BIKE_CLASSES, DEST_KEY_EXPR, DEST_KIND, DEST_KINDS, badge, destKey, vcLabel } from './destinations';
 import { diffStates } from './feature-state';
 
@@ -55,7 +56,9 @@ export class MapView implements OnDestroy {
   private readonly cars = signal<CarsResponse | null>(null);
   // every home and every car on the graphics card (deck.gl)
   private deck?: { setProps(p: object): void };
-  private deckLayers?: { Scatterplot: new (p: object) => unknown };
+  private deckLayers?: { Scatterplot: new (p: object) => unknown; Column: new (p: object) => unknown; Hexagon: new (p: object) => unknown };
+  private readonly buildings = signal<Buildings | null>(null);
+  private buildingCls?: ReturnType<typeof buildingClasses>;
   private readonly homes = signal<Homes | null>(null);
   private readonly fleet = signal<Fleet | null>(null);
   private fleetState?: FleetState;
@@ -124,7 +127,7 @@ export class MapView implements OnDestroy {
         ? ['interpolate', ['linear'], ['coalesce', ['feature-state', 'day'], 0], 0, '#fde68a', 5000, '#f59e0b', 15000, '#dc2626', 30000, '#7f1d1d']
         : roads === 'jams'
           // v/c this hour from the traffic model: grey = no modelled traffic, green free, yellow, orange busy, red jam
-          ? ['step', ['coalesce', ['feature-state', 'vc'], -1], '#9ca3af', 0, '#4ade80', 0.5, '#facc15', 0.8, '#f97316', 1, '#dc2626', 1.5, '#7f1d1d']
+          ? ['step', ['coalesce', ['feature-state', 'vc'], -1], '#d1d5db', 0, '#cbd5e1', 0.5, '#facc15', 0.8, '#f97316', 1, '#dc2626', 1.5, '#7f1d1d']
           : '#374151') as never);
       this.map.setPaintProperty('roads', 'line-width', (roads === 'traffic'
         ? ['interpolate', ['linear'], ['coalesce', ['feature-state', 'day'], 0], 0, 0.6, 30000, 5]
@@ -143,7 +146,7 @@ export class MapView implements OnDestroy {
       map.setLayoutProperty('satellite', 'visibility', base === 'satellite' ? 'visible' : 'none');
       map.setLayoutProperty('streets', 'visibility', base === 'streets' ? 'visible' : 'none');
       map.setLayoutProperty('land', 'visibility', base === 'none' ? 'visible' : 'none');
-      const op = base === 'none' ? 0.85 : 0.35;
+      const op = base === 'none' ? 0.55 : 0.3;   // soft colours, so roads and traffic stand out
       map.setPaintProperty('resort-fill', 'fill-opacity', op);
       map.setPaintProperty('district-fill', 'fill-opacity', op);
       map.setPaintProperty('houses', 'circle-color', base === 'satellite' ? 'rgba(255,255,255,0)' : '#ffffff');
@@ -180,6 +183,24 @@ export class MapView implements OnDestroy {
       if (!this.ready() || !this.store.gpu() || this.homes()) return;
       this.http.get('/api/geo/households.arrow', { responseType: 'arraybuffer' })
         .subscribe({ next: (b) => this.homes.set(decodeHomes(b)), error: () => undefined });
+    });
+    // the GPU layers also when the moving traffic is off (the frame loop then does not run)
+    effect(() => {
+      this.store.view3d(); this.homes(); this.buildings(); this.view();
+      if (this.ready() && !this.frame) this.drawGpu(this.store.hour() * 60);
+    });
+    // 3D: tilt and turn the map; buildings come once when 3D is first switched on
+    effect(() => {
+      const on = this.store.view3d();
+      if (!this.ready() || !this.map) return;
+      this.map.easeTo({ pitch: on ? 55 : 0, bearing: on ? -20 : 0, duration: 800 });
+      if (on) { this.map.dragRotate.enable(); this.map.touchZoomRotate.enableRotation(); }
+      else { this.map.dragRotate.disable(); this.map.touchZoomRotate.disableRotation(); }
+      if (on && !this.buildings()) {
+        this.http.get('/api/geo/buildings.arrow', { responseType: 'arraybuffer' })
+          .subscribe({ next: (b) => this.buildings.set(decodeBuildings(b)), error: () => undefined });
+      }
+      if (on && !this.store.gpu()) this.store.gpu.set(true);
     });
     effect(() => {
       const on = this.ready() && this.store.gpu() && this.store.showVehicles() && this.store.hasHourly();
@@ -591,7 +612,14 @@ export class MapView implements OnDestroy {
     this.lastTick = ts;
     this.simHours += dt * SIM_HOURS_PER_SECOND;
     const along = t.along(this.simHours);
-    const pos = t.positions(this.simHours, along);
+    const all = t.positions(this.simHours, along);
+    // a calmer map: mopeds and people on foot only from zoom 13; when every car is drawn on the graphics card, the
+    // road-flow cars are left out
+    const near = this.map.getZoom() >= 13, fleetOn = this.store.gpu() && !!this.fleet() && !!this.homes();
+    const keep = all.map((_, i) => (t.vehicles[i].kind === 'car' ? !fleetOn : near));
+    const pos = all.filter((_, i) => keep[i]);
+    const kinds = t.vehicles.filter((_, i) => keep[i]).map((v) => v.kind);
+    const orig = keep.flatMap((k, i) => (k ? [i] : []));
     const features: GeoJSON.Feature<GeoJSON.Point>[] = [];
     let close = 0;
     const plans = this.store.carMode() === 'day' ? this.cars() : null;
@@ -614,7 +642,7 @@ export class MapView implements OnDestroy {
       }
       const hit = new Set(nearOthers(driving, pos, CONFLICT_KM));
       close = hit.size;
-      pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: t.vehicles[i].kind, c: 0 }, geometry: { type: 'Point', coordinates: p } }));
+      pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: kinds[i], c: 0 }, geometry: { type: 'Point', coordinates: p } }));
       driving.forEach((p, i) => features.push({ type: 'Feature', properties: { k: 'car', c: hit.has(i) ? 1 : 0, h: drivingHh[i], s: drivingHh[i] === sel ? 1 : 0 }, geometry: { type: 'Point', coordinates: p } }));
       day = { driving: driving.length, parked, shown: plans.shown, total: plans.total };
     } else if (trips) {
@@ -622,12 +650,12 @@ export class MapView implements OnDestroy {
       const cars = trips.trips.map((tr) => tripPosition(tr, minute)).filter((p): p is [number, number] => p !== null);
       const hit = new Set(nearOthers(cars, pos, CONFLICT_KM));
       close = hit.size;
-      pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: t.vehicles[i].kind, c: 0 }, geometry: { type: 'Point', coordinates: p } }));
+      pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: kinds[i], c: 0 }, geometry: { type: 'Point', coordinates: p } }));
       cars.forEach((p, i) => features.push({ type: 'Feature', properties: { k: 'car', c: hit.has(i) ? 1 : 0 }, geometry: { type: 'Point', coordinates: p } }));
     } else {
       const hit = new Set(t.conflicts(along));
       close = hit.size;
-      pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: t.vehicles[i].kind, c: hit.has(i) ? 1 : 0 }, geometry: { type: 'Point', coordinates: p } }));
+      pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: kinds[i], c: hit.has(orig[i]) ? 1 : 0 }, geometry: { type: 'Point', coordinates: p } }));
     }
     (this.map.getSource('vehicles') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features });
     const fleetNow = this.drawGpu(this.store.hour() * 60 + minute);
@@ -644,15 +672,42 @@ export class MapView implements OnDestroy {
   /** deck.gl over the map (its own canvas on top), loaded only when the map is up */
   private async initDeck(map: MlMap): Promise<void> {
     try {
-      const [{ MapboxOverlay }, { ScatterplotLayer }] = await Promise.all([import('@deck.gl/mapbox'), import('@deck.gl/layers')]);
+      const [{ MapboxOverlay }, { ScatterplotLayer, ColumnLayer }, { HexagonLayer }] = await Promise.all(
+        [import('@deck.gl/mapbox'), import('@deck.gl/layers'), import('@deck.gl/aggregation-layers')]);
       const overlay = new MapboxOverlay({ interleaved: false, layers: [] });
       map.addControl(overlay as never);
       this.deck = overlay;
-      this.deckLayers = { Scatterplot: ScatterplotLayer as never };
+      this.deckLayers = { Scatterplot: ScatterplotLayer as never, Column: ColumnLayer as never, Hexagon: HexagonLayer as never };
     } catch {
       this.store.gpu.set(false);   // no WebGL2: the map's own sampled layers
     }
   }
+
+  /** 3D: hexagon columns of households (zoomed out) and raised buildings (zoomed in) */
+  private layers3d(zoom: number): unknown[] {
+    const L = this.deckLayers!, homes = this.homes(), b = this.buildings(), out: unknown[] = [];
+    if (homes && zoom < 14) {
+      const idx = this.hexIdx ??= Array.from({ length: homes.n }, (_, i) => i);
+      out.push(new L.Hexagon({
+        id: 'hex-households', data: idx, extruded: true, radius: zoom < 9 ? 1500 : zoom < 11 ? 600 : 250, elevationScale: zoom < 9 ? 12 : 4,
+        getPosition: (i: number) => [homes.lon[i], homes.lat[i]],
+        getColorWeight: (i: number) => homes.inc?.[i] ?? 0, colorAggregation: 'MEAN',
+        colorScaleType: 'quantize', colorDomain: [0, 25000],
+        colorRange: [incomeColor(1000), incomeColor(4000), incomeColor(8000), incomeColor(15000), incomeColor(30000)].map((c) => c.slice(0, 3)),
+        opacity: zoom < 11 ? 0.85 : 0.5, coverage: 0.9, pickable: false,
+        updateTriggers: { getPosition: homes.n },
+      }));
+    }
+    if (b && zoom >= 11) {
+      const cls = this.buildingCls ??= buildingClasses(b);
+      cls.forEach((c, k) => out.push(new L.Column({
+        id: `buildings-${k}`, data: { length: c.n, attributes: { getPosition: { value: c.pos, size: 2 }, getElevation: { value: c.elev, size: 1 }, getFillColor: { value: c.color, size: 4, normalized: true } } },
+        diskResolution: 4, angle: 45, radius: c.radius, extruded: true, elevationScale: 1, material: { ambient: 0.5, diffuse: 0.6, shininess: 8 },
+      })));
+    }
+    return out;
+  }
+  private hexIdx?: number[];
 
   /** homes (until houses take over at zoom 13) and every car, at this minute of the day */
   private drawGpu(minuteOfDay: number): FleetState | null {
@@ -660,7 +715,7 @@ export class MapView implements OnDestroy {
     if (!this.deck || !L || !this.map || !this.store.gpu()) return null;
     const zoom = this.map.getZoom();
     const layers: unknown[] = [];
-    if (homes && zoom < 13 && this.store.showHouses()) {
+    if (homes && zoom < 13 && this.store.showHouses() && this.store.showDots()) {
       if (this.homesPos?.length !== homes.n * 2) {
         this.homesPos = new Float32Array(homes.n * 2);
         for (let i = 0; i < homes.n; i++) { this.homesPos[2 * i] = homes.lon[i]; this.homesPos[2 * i + 1] = homes.lat[i]; }
@@ -672,6 +727,7 @@ export class MapView implements OnDestroy {
         updateTriggers: { getPosition: homes.n },
       }));
     }
+    if (this.store.view3d()) layers.unshift(...this.layers3d(zoom));
     let st: FleetState | null = null;
     // zoomed in with every car on its real route (day plans), deck.gl leaves the cars to that layer
     const detailed = this.store.carMode() === 'day' && zoom >= DAY_ZOOM && this.cars();
@@ -679,7 +735,7 @@ export class MapView implements OnDestroy {
       st = this.fleetState = fleetAt(fleet, homes, minuteOfDay, this.fleetState);
       layers.push(new L.Scatterplot({
         id: 'gpu-cars', data: { length: fleet.cars, attributes: { getPosition: { value: st.positions, size: 2 }, getFillColor: { value: st.colors, size: 4, normalized: true } } },
-        radiusUnits: 'meters', getRadius: 5, radiusMinPixels: 1.2, radiusMaxPixels: 6,
+        radiusUnits: 'meters', getRadius: 5, radiusMinPixels: 0.9, radiusMaxPixels: 6,
         updateTriggers: { getPosition: minuteOfDay, getFillColor: minuteOfDay },
       }));
     }

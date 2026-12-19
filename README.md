@@ -125,6 +125,10 @@ Zoomed out, every home and every car in the country is drawn at once on the grap
 `/api/geo/households.arrow` and `/api/runs/{id}/fleet` (every car's tours for the day; ~2 MB) give the browser what it
 needs to place all ~140,000 cars at home, driving or parked for any minute. Zoomed in, every car follows its real route.
 
+3D (a checkbox under Traffic): the map tilts and turns; zoomed out the households stand as hexagon columns (height: how
+many live there, colour: income per person), zoomed in the ~282,000 OpenStreetMap buildings are raised by a guessed
+height (`/api/geo/buildings.arrow`; one storey for most homes, more for big buildings and flats).
+
 Big answers go to the browser as Apache Arrow (`format=arrow` on `/traffic` and `/cars`): road loads and car routes
 as typed columns, the rest as JSON in the metadata; about 40% smaller than JSON for the cars, and read without parsing.
 
