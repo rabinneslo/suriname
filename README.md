@@ -19,7 +19,9 @@ web (nginx) ──► api (FastAPI) ──► db (PostgreSQL 17 + PostGIS)
 * **worker**: on an empty database it builds the synthetic population (about 2 minutes, deterministic), loads it and
   queues the three default scenarios. It then takes runs from the queue (`FOR UPDATE SKIP LOCKED`), runs `sim/sim.py`,
   and stores every finished year as soon as the model reports it, with a `NOTIFY` so the browser updates live.
-  The model stays in Python for now; the hourly loop is a candidate for a Rust rewrite once the rules are stable.
+  The hourly day loop runs in Rust (`sim/core`, PyO3, parallel over households; about 7x faster than numba): a year
+  with every hour takes ~7 s instead of ~47 s. `sim/kernel.py` is the same loop in numba (`SIM_CORE=numba`); both draw
+  the same random numbers per household, and `worker/tests/test_core.py` checks they give the same day.
   The worker is its own service with a fixed contract (runs table in, result tables + notifications out), so it can be
   swapped without touching the API or the app.
 * **api**: runs, results per period, trends across scenarios, GeoJSON borders, Mapbox vector tiles of households and
