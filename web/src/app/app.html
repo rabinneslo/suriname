@@ -56,6 +56,14 @@
       <label class="check"><input type="checkbox" data-testid="dots" [checked]="store.showDots()" (change)="store.showDots.set(!store.showDots())" /> Households as dots</label>
       <label class="check"><input type="checkbox" data-testid="houses" [checked]="store.showHouses()" (change)="store.showHouses.set(!store.showHouses())" /> Houses (zoom in)</label>
       <label class="check"><input type="checkbox" data-testid="vehicles" [checked]="store.showVehicles()" (change)="store.showVehicles.set(!store.showVehicles())" /> Traffic: cars, mopeds, people</label>
+      @if (store.showVehicles()) {
+        <label>Cars start
+          <select data-testid="car-mode" (change)="store.carMode.set($any(value($event)))">
+            <option value="homes" [selected]="store.carMode() === 'homes'">At homes of households with a car</option>
+            <option value="roads" [selected]="store.carMode() === 'roads'">Spread over the roads (traffic volumes)</option>
+          </select>
+        </label>
+      }
       <label>Background
         <select data-testid="basemap" (change)="store.basemap.set($any(value($event)))">
           <option value="none" [selected]="store.basemap() === 'none'">Plain</option>
@@ -105,13 +113,18 @@
       <b>{{ store.metric().label }}</b>
       @if (store.showVehicles() && store.trafficStats(); as t) {
         <span class="traffic" data-testid="traffic-stats">
-          <i class="dot car"></i>{{ t.cars.toLocaleString('en-US') }} cars
+          @if (t.tripsHour !== undefined) {
+            <i class="dot car"></i><span data-testid="trips-hour">{{ t.tripsHour.toLocaleString('en-US') }}</span> car trips from homes nearby this hour (1 car ≈ {{ t.tripPerDot | number: '1.0-0' }})
+          } @else {
+            <i class="dot car"></i>{{ t.cars.toLocaleString('en-US') }} cars
+          }
           <i class="dot moped"></i>{{ t.mopeds.toLocaleString('en-US') }} mopeds
           <i class="dot walk"></i>{{ t.walkers.toLocaleString('en-US') }} on foot or bike
           · 1 dot ≈ {{ t.perDot }} · at {{ store.hour() }}:00
         </span>
         <span><i class="ring"></i>Red ring (zoomed in): a car within 15 m of someone on a moped, bike or foot. Cars pass or meet such people about {{ (t.passings / 1e6).toFixed(1) }} million times this hour. Mixed traffic slows cars from {{ t.speedFree.toFixed(0) }} to {{ t.speedMixed.toFixed(0) }} km/h on average.</span>
       }
+      @if (store.showHouses()) { <span><i class="house car"></i>house of a household with a car <i class="house"></i>without (zoom in)</span> }
       @if (store.showDots() && !store.metric().hourly) { <span>Dots: income per person, red = low, green = high. Zoom in to see every household.</span> }
     </div>
   </section>

@@ -2,7 +2,8 @@ import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, afterNextRen
 import type { Map as MlMap, MapMouseEvent, Popup, GeoJSONSource } from 'maplibre-gl';
 import { Store } from './store';
 import { colorScale, formatValue, hourlyValue, matchExpression, resortColours } from './metrics';
-import { Traffic, TrafficRoad, hourShares } from './vehicles';
+import { Traffic, TrafficRoad, hourShares, CONFLICT_KM } from './vehicles';
+import { TripsResponse, nearOthers, tripPosition } from './trips';
 
 /** guess: people walking or cycling on the road per car trip (the simulation has no walking trips yet) */
 const WALK_PER_CAR_TRIP = 0.3;
@@ -30,6 +31,8 @@ export class MapView implements OnDestroy {
   private map?: MlMap;
   private popup?: Popup;
   private readonly traffic = signal<Traffic | null>(null);
+  private readonly trips = signal<TripsResponse | null>(null);
+  private tripsAbort?: AbortController;
   private loadingTraffic = false;
   private frame = 0;
   private simHours = 0;
@@ -95,7 +98,7 @@ export class MapView implements OnDestroy {
       map.setPaintProperty('resort-fill', 'fill-opacity', op);
       map.setPaintProperty('district-fill', 'fill-opacity', op);
       map.setPaintProperty('houses', 'circle-color', base === 'satellite' ? 'rgba(255,255,255,0)' : '#ffffff');
-      map.setPaintProperty('houses', 'circle-stroke-color', base === 'satellite' ? '#facc15' : '#6b7280');
+      map.setPaintProperty('houses', 'circle-stroke-color', ['case', ['>', ['coalesce', ['get', 'n_car'], 0], 0], base === 'satellite' ? '#60a5fa' : '#2563eb', base === 'satellite' ? '#facc15' : '#6b7280'] as never);
       map.setPaintProperty('houses', 'circle-stroke-width', base === 'satellite' ? 1.2 : 0.8);
     });
     effect(() => {
@@ -117,8 +120,26 @@ export class MapView implements OnDestroy {
       const share = rows.length ? hourShares(cars)[hour] : 1 / 24;
       const mix = { moped: cars[hour] > 0 ? mopeds[hour] / cars[hour] : 0.15, walk: WALK_PER_CAR_TRIP };
       this.view();
-      t.place(share, 3000, hour + 1, mix, this.visibleRoads(t));
+      const carDots = this.store.carMode() === 'roads';
+      t.place(share, carDots ? 3000 : 2000, hour + 1, mix, this.visibleRoads(t), carDots);
       this.simHours = 0;
+    });
+    // trips from homes of car owners for this hour, for the part of the map in view
+    effect(() => {
+      const on = this.ready() && this.store.showVehicles() && this.store.carMode() === 'homes';
+      const runId = this.store.runId(), period = this.store.period(), day = this.store.dayType(), hour = this.store.hour();
+      this.view();
+      if (!on || !runId || !this.map) { this.trips.set(null); return; }
+      // homes in view plus a margin, so cars also drive in from just outside the screen
+      const b = this.map.getBounds(), mx = (b.getEast() - b.getWest()) / 2, my = (b.getNorth() - b.getSouth()) / 2;
+      const bbox = [b.getWest() - mx, b.getSouth() - my, b.getEast() + mx, b.getNorth() + my].map((x) => x.toFixed(4)).join(',');
+      this.tripsAbort?.abort();
+      const ctl = (this.tripsAbort = new AbortController());
+      const q = new URLSearchParams({ period, day_type: day, hour: String(hour), limit: '400', bbox });
+      fetch(`${window.location.origin}/api/runs/${runId}/trips?${q}`, { signal: ctl.signal })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: TripsResponse | null) => { if (!ctl.signal.aborted) this.trips.set(d); })
+        .catch(() => undefined);
     });
     effect(() => {
       const sel = this.store.selectedArea();
@@ -135,6 +156,8 @@ export class MapView implements OnDestroy {
       return;
     }
     const origin = window.location.origin;
+    // data version in the URLs: after roads or households are reloaded the browser fetches fresh tiles
+    const v = await fetch(`${origin}/api/health`).then((r) => r.json()).then((h) => String(h.data_version ?? '0')).catch(() => '0');
     ml.setWorkerUrl(`${origin}/maplibre-gl-worker.mjs`); // copied next to the app by angular.json
     let map: MlMap;
     try {
@@ -146,10 +169,10 @@ export class MapView implements OnDestroy {
         style: {
           version: 8,
           sources: {
-            resorts: { type: 'geojson', data: `${origin}/api/geo/resorts`, promoteId: 'area_id' },
-            districts: { type: 'geojson', data: `${origin}/api/geo/districts` },
+            resorts: { type: 'geojson', data: `${origin}/api/geo/resorts?v=${v}`, promoteId: 'area_id' },
+            districts: { type: 'geojson', data: `${origin}/api/geo/districts?v=${v}` },
             disputed: { type: 'geojson', data: `${origin}/api/geo/disputed` },
-            roads: { type: 'vector', tiles: [`${origin}/api/tiles/roads/{z}/{x}/{y}.pbf`], minzoom: 4, maxzoom: 14 },
+            roads: { type: 'vector', tiles: [`${origin}/api/tiles/roads/{z}/{x}/{y}.pbf?v=${v}`], minzoom: 4, maxzoom: 14 },
             satellite: {
               type: 'raster', tileSize: 256, maxzoom: 19,
               tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
@@ -161,7 +184,7 @@ export class MapView implements OnDestroy {
               attribution: '© OpenStreetMap contributors',
             },
             vehicles: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
-            households: { type: 'vector', tiles: [`${origin}/api/tiles/households/{z}/{x}/{y}.pbf`], minzoom: 5, maxzoom: 15 },
+            households: { type: 'vector', tiles: [`${origin}/api/tiles/households/{z}/{x}/{y}.pbf?v=${v}`], minzoom: 5, maxzoom: 15 },
           },
           layers: [
             { id: 'background', type: 'background', paint: { 'background-color': '#dbeafe' } },
@@ -187,7 +210,7 @@ export class MapView implements OnDestroy {
               id: 'houses', type: 'circle', source: 'households', 'source-layer': 'households', minzoom: 13,
               paint: {
                 'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, 1.6, 16, 2.6, 18, 8.4, 20, 33],
-                'circle-color': '#ffffff', 'circle-stroke-color': '#6b7280', 'circle-stroke-width': 0.8,
+                'circle-color': '#ffffff', 'circle-stroke-color': ['case', ['>', ['coalesce', ['get', 'n_car'], 0], 0], '#2563eb', '#6b7280'], 'circle-stroke-width': 0.8,
               },
             },
             {
@@ -195,12 +218,12 @@ export class MapView implements OnDestroy {
               paint: {
                 // true size when zoomed in (car ~4.5 m, moped ~2 m, person ~1 m; a house ~10 m), never smaller than a visible dot
                 'circle-radius': ['interpolate', ['linear'], ['zoom'],
-                  6, ['match', ['get', 'k'], 'car', 1.2, 0.9],
-                  16, ['match', ['get', 'k'], 'car', 1.2, 'moped', 1, 0.9],
+                  6, ['match', ['get', 'k'], 'car', 1.8, 0.9],
+                  16, ['match', ['get', 'k'], 'car', 2.2, 'moped', 1.2, 0.9],
                   18, ['match', ['get', 'k'], 'car', 3.7, 'moped', 1.7, 1.2],
                   20, ['match', ['get', 'k'], 'car', 15, 'moped', 7, 4]],
                 'circle-color': ['match', ['get', 'k'], 'car', '#1d4ed8', 'moped', '#ea580c', '#16a34a'],
-                'circle-stroke-color': '#ffffff', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 10, 0, 15, 0.4],
+                'circle-stroke-color': '#ffffff', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 8, 0, 11, ['match', ['get', 'k'], 'car', 0.6, 0], 15, 0.5],
               },
             },
             {
@@ -273,7 +296,7 @@ export class MapView implements OnDestroy {
     if (!this.traffic() && !this.loadingTraffic) {
       this.loadingTraffic = true;
       try {
-        const fc = await (await fetch(`${window.location.origin}/api/geo/traffic`)).json();
+        const fc = await (await fetch(`${window.location.origin}/api/geo/traffic?v=${Date.now()}`)).json();
         const roads: TrafficRoad[] = fc.features
           .filter((f: { geometry: { type: string } }) => f.geometry?.type === 'LineString')
           .map((f: { properties: Record<string, unknown>; geometry: { coordinates: [number, number][] } }) => ({
@@ -308,15 +331,27 @@ export class MapView implements OnDestroy {
     this.simHours += dt * SIM_HOURS_PER_SECOND;
     const along = t.along(this.simHours);
     const pos = t.positions(this.simHours, along);
-    const hit = new Set(t.conflicts(along));
-    const features = pos.map((p, i) => ({
-      type: 'Feature' as const, properties: { k: t.vehicles[i].kind, c: hit.has(i) ? 1 : 0 },
-      geometry: { type: 'Point' as const, coordinates: p },
-    }));
+    const features: GeoJSON.Feature<GeoJSON.Point>[] = [];
+    let close = 0;
+    const trips = this.store.carMode() === 'homes' ? this.trips() : null;
+    if (trips) {
+      // cars come from homes; mopeds and people are the flow dots
+      const minute = ((this.simHours * 60) % 60 + 60) % 60;
+      const cars = trips.trips.map((tr) => tripPosition(tr, minute)).filter((p): p is [number, number] => p !== null);
+      const hit = new Set(nearOthers(cars, pos, CONFLICT_KM));
+      close = hit.size;
+      pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: t.vehicles[i].kind, c: 0 }, geometry: { type: 'Point', coordinates: p } }));
+      cars.forEach((p, i) => features.push({ type: 'Feature', properties: { k: 'car', c: hit.has(i) ? 1 : 0 }, geometry: { type: 'Point', coordinates: p } }));
+    } else {
+      const hit = new Set(t.conflicts(along));
+      close = hit.size;
+      pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: t.vehicles[i].kind, c: hit.has(i) ? 1 : 0 }, geometry: { type: 'Point', coordinates: p } }));
+    }
     (this.map.getSource('vehicles') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features });
     this.store.trafficStats.set({
       perDot: t.perDot, cars: Math.round(t.onRoad.car), mopeds: Math.round(t.onRoad.moped), walkers: Math.round(t.onRoad.walk),
-      passings: Math.round(t.passingsPerHour), close: hit.size, speedFree: t.carSpeedFree, speedMixed: t.carSpeedMixed,
+      passings: Math.round(t.passingsPerHour), close, speedFree: t.carSpeedFree, speedMixed: t.carSpeedMixed,
+      tripsHour: trips?.total_trips, tripPerDot: trips?.per_dot, tripCars: trips ? features.filter((f) => f.properties?.['k'] === 'car').length : undefined,
     });
   }
 

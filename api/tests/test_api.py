@@ -87,3 +87,17 @@ def test_traffic_layer(client):
     assert fc['type'] == 'FeatureCollection'
     for f in fc['features'][:5]:
         assert f['properties']['daily_vehicles'] > 0 and f['geometry']['type'] == 'LineString'
+
+
+def test_trips_from_car_owning_homes(client):
+    from app.db import fetch_one
+    if not fetch_one("SELECT 1 AS x FROM households WHERE n_car > 0 LIMIT 1") or not fetch_one('SELECT 1 AS x FROM zones LIMIT 1'):
+        pytest.skip('database not seeded')
+    d = client.get(f'/api/runs/{client.run_id}/trips', params={'hour': 7, 'limit': 50}).json()
+    assert 0 < len(d['trips']) <= 50 and d['per_dot'] > 0
+    for t in d['trips'][:10]:
+        assert len(t['coords']) == len(t['min']) >= 2
+        assert t['min'] == sorted(t['min']) and 0 <= t['depart_min'] <= 60
+        row = fetch_one('SELECT n_car FROM households WHERE hh_id = %s', (t['hh_id'],))
+        assert row['n_car'] > 0  # only households that own a car drive
+    assert client.get(f'/api/runs/{client.run_id}/trips', params={'bbox': '1,2,3'}).status_code == 422

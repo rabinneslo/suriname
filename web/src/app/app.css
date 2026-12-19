@@ -33,6 +33,8 @@ button { cursor: pointer; }
 .legend i.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin: 0 3px 0 6px; vertical-align: 0; }
 .legend i.dot.car { background: #1d4ed8; } .legend i.dot.moped { background: #ea580c; } .legend i.dot.walk { background: #16a34a; }
 .legend i.ring { display: inline-block; width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid #dc2626; margin-right: 4px; vertical-align: -1px; }
+.legend i.house { display: inline-block; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid #6b7280; background: #fff; margin: 0 3px 0 6px; vertical-align: -1px; }
+.legend i.house.car { border-color: #2563eb; }
 .area-head { display: flex; justify-content: space-between; align-items: center; }
 h2 { font-size: 16px; margin: 0; }
 h3 { font-size: 13px; margin: 14px 0 4px; }

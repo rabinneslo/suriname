@@ -1,3 +1,4 @@
+import { DecimalPipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, inject, signal, viewChild } from '@angular/core';
 import * as d3 from 'd3';
 import { Store } from './store';
@@ -11,7 +12,7 @@ import { Run, Scenario } from './models';
 
 @Component({
   selector: 'app-root',
-  imports: [MapView, BarChart, Histogram, LineChart],
+  imports: [MapView, BarChart, Histogram, LineChart, DecimalPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './app.html',
   styleUrl: './app.css',

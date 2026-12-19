@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS households (
   poor boolean NOT NULL,
   sector smallint NOT NULL,            -- index into the sector list of the main earner
   kwh real NOT NULL,
+  n_car smallint NOT NULL DEFAULT 0,   -- cars owned (census ownership share per district, given mostly by income)
+  has_moped boolean NOT NULL DEFAULT false,
   geom geometry(Point, 4326) NOT NULL
 );
 CREATE INDEX IF NOT EXISTS households_geom_idx ON households USING gist (geom);
@@ -108,3 +110,13 @@ CREATE TABLE IF NOT EXISTS national_results (
 
 -- added 2026-12-19 for databases created before the column existed
 ALTER TABLE roads ADD COLUMN IF NOT EXISTS daily_mopeds real;
+ALTER TABLE households ADD COLUMN IF NOT EXISTS n_car smallint NOT NULL DEFAULT 0;
+ALTER TABLE households ADD COLUMN IF NOT EXISTS has_moped boolean NOT NULL DEFAULT false;
+
+-- trip destinations (1 km zones of the traffic model) with car trips attracted per day
+CREATE TABLE IF NOT EXISTS zones (
+  zone int PRIMARY KEY,
+  district text,
+  car_trips_in real NOT NULL,
+  geom geometry(Point, 4326) NOT NULL
+);

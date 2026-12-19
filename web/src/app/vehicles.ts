@@ -123,8 +123,9 @@ export class Traffic {
   /**
    * Place dots for an hour; hourShare = share of the day's car trips in that hour (0..1).
    * Totals cover the whole country; dots go only on `visible` roads (all when omitted), so zooming in shows more detail.
+   * With carDots false only mopeds and people get dots (cars then come from trips that start at homes).
    */
-  place(hourShare: number, maxDots = 4000, seed = 1, mix: Mix = { moped: 0, walk: 0 }, visible?: Set<number>): void {
+  place(hourShare: number, maxDots = 4000, seed = 1, mix: Mix = { moped: 0, walk: 0 }, visible?: Set<number>, carDots = true): void {
     const n = this.roads.length;
     // cars per hour (motor vehicles other than mopeds when the model gives mopeds per road)
     const carFlow = this.roads.map((r) => Math.max(0, r.dailyVehicles - (r.dailyMopeds ?? 0)) * hourShare);
@@ -147,7 +148,7 @@ export class Traffic {
       const cars = (carFlow[i] * L) / this.speed[i];
       // every slow road user on the road is passed or met by every car that drives the road while they are on it
       this.passingsPerHour += (mopeds + walkers) * carFlow[i];
-      if (!visible || visible.has(i)) visibleTotal += cars + mopeds + walkers;
+      if (!visible || visible.has(i)) visibleTotal += (carDots ? cars : 0) + mopeds + walkers;
       expected.car.push(cars); expected.moped.push(mopeds); expected.walk.push(walkers);
       this.onRoad.car += cars; this.onRoad.moped += mopeds; this.onRoad.walk += walkers;
       carKm += carFlow[i] * L; carHFree += (carFlow[i] * L) / this.freeSpeed[i]; carHMixed += cars;
@@ -157,7 +158,8 @@ export class Traffic {
     this.perDot = Math.max(1, Math.ceil(visibleTotal / maxDots));
     const rand = rng(seed);
     const vs: Vehicle[] = [];
-    for (const kind of ['car', 'moped', 'walk'] as Kind[]) {
+    // carDots = false: cars come from the trips-from-home layer instead; only mopeds and people get dots here
+    for (const kind of (carDots ? ['car', 'moped', 'walk'] : ['moped', 'walk']) as Kind[]) {
       expected[kind].forEach((e, i) => {
         if (visible && !visible.has(i)) return;
         const x = e / this.perDot;

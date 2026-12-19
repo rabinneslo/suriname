@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from .db import pool, fetch_all, fetch_one
 from .events import broadcaster
+from .trips import planner
 from .validation import SCENARIOS, HOURS, DAY_TYPES, valid_period, valid_years
 
 PERIOD_ORDER = "CASE WHEN period = 'Baseline' THEN '0' ELSE period END"
@@ -27,8 +28,12 @@ app = FastAPI(title='Suriname simulation API', version='0.1.0', lifespan=lifespa
 
 @app.get('/api/health')
 def health():
-    row = fetch_one("SELECT (SELECT value FROM app_meta WHERE key = 'seeded') AS seeded, (SELECT count(*) FROM runs) AS runs")
-    return {'ok': True, 'seeded': bool(row and row['seeded']), 'runs': row['runs'] if row else 0}
+    row = fetch_one("""SELECT (SELECT value FROM app_meta WHERE key = 'seeded') AS seeded,
+                              (SELECT value FROM app_meta WHERE key = 'data_version') AS data_version,
+                              (SELECT count(*) FROM runs) AS runs""")
+    # data_version changes whenever map data is (re)loaded; the app puts it in tile URLs so browsers fetch fresh tiles
+    return {'ok': True, 'seeded': bool(row and row['seeded']), 'runs': row['runs'] if row else 0,
+            'data_version': (row and (row['data_version'] or row['seeded'])) or '0'}
 
 
 # ------------------------------------------------------------------ runs
@@ -176,13 +181,38 @@ def geo_traffic():
         FROM roads WHERE daily_vehicles > 0""")
 
 
+@app.get('/api/runs/{run_id}/trips')
+def trips(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', hour: int = Query(7, ge=0, le=23),
+          limit: int = Query(400, ge=1, le=2000), bbox: str | None = None):
+    """Car trips leaving from homes of car-owning households in this hour, routed over the streets (a sample:
+    one returned trip stands for `per_dot` trips)."""
+    check_period(period)
+    if day_type not in DAY_TYPES:
+        raise HTTPException(422, f'day_type must be one of {DAY_TYPES}')
+    box = None
+    if bbox:
+        try:
+            box = tuple(float(x) for x in bbox.split(','))
+            assert len(box) == 4 and box[0] < box[2] and box[1] < box[3]
+        except (ValueError, AssertionError):
+            raise HTTPException(422, 'bbox must be west,south,east,north')
+    rows = fetch_all('SELECT district, car_trips FROM hourly_profile WHERE run_id = %s AND period = %s AND day_type = %s AND hour = %s',
+                     (run_id, period, day_type, hour))
+    by_district = {r['district']: float(r['car_trips'] or 0) for r in rows}
+    if not by_district:  # run without hourly results: spread the households' daily car trips evenly
+        by_district = {r['district']: float(r['cars']) * 2.5 / 24 for r in
+                       fetch_all('SELECT district, sum(n_car) AS cars FROM households GROUP BY district')}
+    planner.ensure(health()['data_version'])
+    return planner.plan(by_district, hour, limit=limit, bbox=box)
+
+
 # ------------------------------------------------------------------ vector tiles (Mapbox Vector Tile, straight from PostGIS)
 TILE_SQL = {
     # below zoom 13 every n-th household only, so a tile stays small (Paramaribo holds half the country)
     'households': """
         WITH b AS (SELECT ST_TileEnvelope(%(z)s, %(x)s, %(y)s) AS env)
         SELECT ST_AsMVT(t, 'households', 4096, 'geom') AS mvt FROM (
-          SELECT h.hh_id, h.hh_size, (round(h.inc_pc / 250) * 250)::int AS inc_pc, h.poor, h.sector, (round(h.kwh / 25) * 25)::int AS kwh,  -- rounded: small tiles
+          SELECT h.hh_id, h.hh_size, (round(h.inc_pc / 250) * 250)::int AS inc_pc, h.poor, h.sector, (round(h.kwh / 25) * 25)::int AS kwh, h.n_car,  -- rounded: small tiles
                  ST_AsMVTGeom(ST_Transform(h.geom, 3857), b.env, 4096, 16, true) AS geom
           FROM households h, b
           WHERE h.geom && ST_Transform(b.env, 4326) AND h.hh_id %% %(every)s = 0) t""",

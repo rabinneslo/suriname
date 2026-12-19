@@ -54,7 +54,14 @@ def load_geo(cur, known_areas: set[str]) -> None:
                     (f['properties']['name'], f['properties'].get('note'), json.dumps(f['geometry'])))
 
 
+def bump_data_version(cur) -> None:
+    """tell the app (and browsers' tile caches) that map data changed"""
+    cur.execute("INSERT INTO app_meta VALUES ('data_version', extract(epoch from now())::bigint::text) "
+                "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")
+
+
 def load_roads(cur) -> None:
+    bump_data_version(cur)
     cur.execute('TRUNCATE roads')
     feats = json.load(open(config.STATIC_DATA / 'roads.geojson'))['features']   # all OSM roads incl. residential streets
     with cur.copy('COPY roads (name, class, daily_vehicles, daily_mopeds, congestion, am_vc_max, geom) FROM STDIN') as cp:
@@ -66,7 +73,8 @@ def load_roads(cur) -> None:
 
 def household_frame(pop_dir) -> pl.DataFrame:
     h = pl.read_csv(pop_dir / 'households.csv', infer_schema_length=20000,
-                    columns=['hh_id', 'district', 'resort', 'hh_size', 'income_total', 'below_poverty_line', 'electricity_kwh_month', 'lat', 'lon', 'main_earner_sector'])
+                    columns=['hh_id', 'district', 'resort', 'hh_size', 'income_total', 'below_poverty_line', 'electricity_kwh_month', 'lat', 'lon', 'main_earner_sector',
+                             'n_car', 'has_scooter'])
     p = (pl.read_csv(pop_dir / 'persons.csv', infer_schema_length=20000, columns=['hh_id', 'sector', 'mining_subsector', 'earnings', 'living_quarters'])
          .filter((pl.col('living_quarters') == 'private_household') & (pl.col('earnings') > 0))
          .sort('earnings', descending=True).unique('hh_id', keep='first'))
@@ -78,10 +86,20 @@ def household_frame(pop_dir) -> pl.DataFrame:
 
 
 def load_households(cur, h: pl.DataFrame) -> None:
+    bump_data_version(cur)
     cur.execute('TRUNCATE households')
-    with cur.copy('COPY households (hh_id, area_id, district, hh_size, inc_pc, poor, sector, kwh, geom) FROM STDIN') as cp:
-        for r in h.select('hh_id', 'area_id', 'district', 'hh_size', 'inc_pc', 'below_poverty_line', 'sector_idx', 'electricity_kwh_month', 'lon', 'lat').iter_rows():
-            cp.write_row((*r[:8], f'SRID=4326;POINT({r[8]} {r[9]})'))
+    with cur.copy('COPY households (hh_id, area_id, district, hh_size, inc_pc, poor, sector, kwh, n_car, has_moped, geom) FROM STDIN') as cp:
+        for r in h.select('hh_id', 'area_id', 'district', 'hh_size', 'inc_pc', 'below_poverty_line', 'sector_idx', 'electricity_kwh_month',
+                          'n_car', 'has_scooter', 'lon', 'lat').iter_rows():
+            cp.write_row((*r[:8], int(r[8] or 0), bool(r[9]), f'SRID=4326;POINT({r[10]} {r[11]})'))
+
+
+def load_zones(cur) -> None:
+    cur.execute('TRUNCATE zones')
+    z = pl.read_csv(config.STATIC_DATA / 'zones.csv')
+    with cur.copy('COPY zones (zone, district, car_trips_in, geom) FROM STDIN') as cp:
+        for zone, d, lon, lat, n in z.select('zone', 'district', 'lon', 'lat', 'car_trips_in').iter_rows():
+            cp.write_row((zone, d, n, f'SRID=4326;POINT({lon} {lat})'))
 
 
 def queue_default_runs(cur) -> None:
@@ -97,8 +115,16 @@ def queue_default_runs(cur) -> None:
 def reload_roads() -> None:
     with connect() as conn, conn.cursor() as cur:
         load_roads(cur)
+        load_zones(cur)
         conn.commit()
-        log('roads reloaded')
+        log('roads and trip destinations reloaded')
+
+
+def reload_households() -> None:
+    with connect() as conn, conn.cursor() as cur:
+        load_households(cur, household_frame(population_dir()))
+        conn.commit()
+        log('households reloaded')
 
 
 def seed(force: bool = False) -> None:
@@ -113,6 +139,7 @@ def seed(force: bool = False) -> None:
         log(f'loading {h.height} households, borders and roads')
         load_geo(cur, set(h['area_id'].unique().to_list()))
         load_roads(cur)
+        load_zones(cur)
         load_households(cur, h)
         cur.execute("INSERT INTO app_meta VALUES ('seeded', now()::text) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")
         queue_default_runs(cur)
