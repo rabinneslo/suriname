@@ -67,6 +67,7 @@ test.describe('Suriname simulation app', () => {
     test.setTimeout(180_000);
     await page.goto('/');
     await expect(page.getByTestId('map')).toHaveAttribute('data-ready', 'true');
+    await page.getByTestId('gpu').uncheck();      // the map's own sampled cars (the GPU layer has its own test)
     await expect(page.getByTestId('traffic-stats')).toContainText('car');
     // by default cars start at homes of households with a car (on a fresh database the first trips wait for the
     // traffic of the year to be computed)
@@ -134,6 +135,14 @@ test.describe('Suriname simulation app', () => {
     await page.getByTestId('gold').selectOption('off');
     await expect(page.getByTestId('tab-gold')).toHaveCount(0);
     await expect(page.getByTestId('tab-overview')).toHaveAttribute('aria-selected', 'true');
+  });
+
+  test('every car in the country at once (graphics card)', async ({ page }) => {
+    test.setTimeout(180_000);
+    await page.goto('/');
+    await expect(page.getByTestId('map')).toHaveAttribute('data-ready', 'true');
+    // with WebGL2 deck.gl draws all cars and the legend counts them; without it the app falls back to sampled cars
+    await expect(page.getByTestId('fleet-driving').or(page.getByTestId('trips-hour'))).toBeVisible({ timeout: 120_000 });
   });
 
   test('a day seen a second time needs no new results from the server', async ({ page }) => {
