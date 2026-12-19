@@ -22,6 +22,10 @@ PERIOD_ORDER = "CASE WHEN period = 'Baseline' THEN '0' ELSE period END"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # requests that wait for a traffic computation hold a worker thread; with the default 40 a played day could take
+    # them all and keep the map's other requests waiting
+    import anyio
+    anyio.to_thread.current_default_thread_limiter().total_tokens = 200
     pool.open(wait=False)
     broadcaster.start()
     yield

@@ -520,16 +520,12 @@ export class MapView implements OnDestroy {
     if ((q !== this.trafficKey || !this.traffic()) && !this.loadingTraffic) {
       this.loadingTraffic = true;
       try {
-        const fc = await (await fetch(`${window.location.origin}/api/geo/traffic?${q || `v=${Date.now()}`}`)).json();
+        // the first traffic model's volumes straight away (static, cached), so road users move at once; the run's own
+        // volumes replace them when they are in (the first time for a year they may take a while to compute)
+        if (!this.traffic()) this.traffic.set(await this.loadTraffic(`v=${Date.now()}`));
+        if (!this.frame) this.frame = requestAnimationFrame((ts) => this.tick(ts));
+        if (q) this.traffic.set(await this.loadTraffic(q));
         this.trafficKey = q;
-        const roads: TrafficRoad[] = fc.features
-          .filter((f: { geometry: { type: string } }) => f.geometry?.type === 'LineString')
-          .map((f: { properties: Record<string, unknown>; geometry: { coordinates: [number, number][] } }) => ({
-            id: Number(f.properties['id']), cls: String(f.properties['class'] ?? ''), dailyVehicles: Number(f.properties['daily_vehicles']),
-            dailyMopeds: f.properties['daily_mopeds'] === undefined ? undefined : Number(f.properties['daily_mopeds']),
-            congestion: String(f.properties['congestion'] ?? 'free'), coords: f.geometry.coordinates,
-          }));
-        this.traffic.set(new Traffic(roads));
       } catch {
         return;
       } finally {
@@ -537,6 +533,18 @@ export class MapView implements OnDestroy {
       }
     }
     if (!this.frame) this.frame = requestAnimationFrame((ts) => this.tick(ts));
+  }
+
+  private async loadTraffic(query: string): Promise<Traffic> {
+    const fc = await (await fetch(`${window.location.origin}/api/geo/traffic?${query}`)).json();
+    const roads: TrafficRoad[] = fc.features
+      .filter((f: { geometry: { type: string } }) => f.geometry?.type === 'LineString')
+      .map((f: { properties: Record<string, unknown>; geometry: { coordinates: [number, number][] } }) => ({
+        id: Number(f.properties['id']), cls: String(f.properties['class'] ?? ''), dailyVehicles: Number(f.properties['daily_vehicles']),
+        dailyMopeds: f.properties['daily_mopeds'] === undefined ? undefined : Number(f.properties['daily_mopeds']),
+        congestion: String(f.properties['congestion'] ?? 'free'), coords: f.geometry.coordinates,
+      }));
+    return new Traffic(roads);
   }
 
   private stopTraffic(): void {

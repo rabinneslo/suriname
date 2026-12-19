@@ -184,6 +184,9 @@ export class Store {
     () => (this.runId() && this.hasHourly() ? trafficReq(this.runId()!, this.period(), this.dayType(), this.hour(), this.bike(), this.trafficMonth(), this.weather()) : undefined),
     { defaultValue: null },
   );
+  /** when the traffic resource started loading (the clock waits for it a little while) */
+  private trafficSince = 0;
+  private readonly trafficStart = effect(() => { if (this.traffic.isLoading()) this.trafficSince = Date.now(); });
   /** the last traffic answer, kept while the next hour loads (so the map does not flash) */
   readonly trafficNow = linkedSignal<TrafficSummary | null, TrafficSummary | null>({
     source: () => (this.traffic.hasValue() ? this.traffic.value() : null),
@@ -231,8 +234,10 @@ export class Store {
 
   /** one step of the clock (see nextTime), then fetch the step after it while this one shows */
   tick(): void {
-    // wait until the map, charts and jams show the time on the timeline before moving on
-    if (untracked(this.areas.isLoading) || untracked(this.hourly.isLoading) || untracked(this.traffic.isLoading)) return;
+    // wait until the map, charts and jams show the time on the timeline before moving on; jams that are still being
+    // computed (the first time for a year or month, before the traffic service got to it) hold the clock 3 s at most
+    const trafficWaiting = untracked(this.traffic.isLoading) && Date.now() - this.trafficSince < 3000;
+    if (untracked(this.areas.isLoading) || untracked(this.hourly.isLoading) || trafficWaiting) return;
     untracked(() => {
       const now = this.now();
       const next = nextTime(now, this.periods(), this.zoom(), this.hasHourly());

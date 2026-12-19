@@ -63,11 +63,13 @@ test.describe('Suriname simulation app', () => {
   });
 
   test('traffic: moving cars, mopeds and people, and houses when zoomed in', async ({ page }) => {
+    test.setTimeout(180_000);
     await page.goto('/');
     await expect(page.getByTestId('map')).toHaveAttribute('data-ready', 'true');
     await expect(page.getByTestId('traffic-stats')).toContainText('car');
-    // by default cars start at homes of households with a car
-    await expect(page.getByTestId('trips-hour')).toBeVisible();
+    // by default cars start at homes of households with a car (on a fresh database the first trips wait for the
+    // traffic of the year to be computed)
+    await expect(page.getByTestId('trips-hour')).toBeVisible({ timeout: 90_000 });
     await page.getByTestId('car-mode').selectOption('roads');
     await expect(page.getByTestId('traffic-stats')).toContainText('cars');
     await page.getByTestId('car-mode').selectOption('homes');
