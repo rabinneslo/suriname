@@ -7,16 +7,24 @@ import { MapView } from './map';
 import { BarChart, Bar } from './charts/bar-chart';
 import { Histogram } from './charts/histogram';
 import { LineChart, Series } from './charts/line-chart';
-import { colorClasses, AREA_METRICS, HOURLY_METRICS, SCENARIO_COLOR, SCENARIO_LABEL, formatValue, hourlyValue, periodLabel, sumHourly } from './metrics';
+import { AREA_METRICS, HOURLY_METRICS, SCENARIO_COLOR, SCENARIO_LABEL, formatValue, hourlyValue, periodLabel, sumHourly } from './metrics';
 import { Run, Scenario } from './models';
 import { POWER_COLORS, peakSeries, powerStats, powerYears, priceStats, rowFor, verdict } from './power';
 import { BIKE_LEVELS, DEST_KINDS, TrafficHour } from './destinations';
 import { CarPlan, dayLines } from './cars';
 import { GOLD_POLICIES, GoldPolicy, GoldYear, HG_METRIC } from './gold';
+import { BikeLevel } from './destinations';
+import { TimelineBar } from './timeline-bar';
+import { MapLegend } from './map-legend';
+import { Section } from './ui/section';
+import { persisted } from './ui/prefs';
+
+/** the tabs of the details panel */
+export type DetailTab = 'overview' | 'traffic' | 'energy' | 'gold';
 
 @Component({
   selector: 'app-root',
-  imports: [MapView, BarChart, Histogram, LineChart, DecimalPipe],
+  imports: [MapView, MapLegend, TimelineBar, Section, BarChart, Histogram, LineChart, DecimalPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './app.html',
   styleUrl: './app.css',
@@ -58,9 +66,30 @@ export class App {
     return g?.today.find((r) => r.year === g.year) ?? null;
   });
 
+  // layout: side panels that fold away, and the tab of the details panel
+  protected readonly showControls = persisted('panel.controls', true);
+  protected readonly showDetails = persisted('panel.details', true);
+  protected readonly tab = signal<DetailTab>('overview');
+  protected readonly tabs = computed(() => {
+    const t: { key: DetailTab; label: string }[] = [{ key: 'overview', label: 'Overview' }];
+    if (this.store.hasHourly()) t.push({ key: 'traffic', label: 'Traffic' });
+    if (this.peakSeries().length) t.push({ key: 'energy', label: 'Energy' });
+    if (this.store.goldPolicy() !== 'off') t.push({ key: 'gold', label: 'Gold' });
+    return t;
+  });
+  /** the chosen tab, or the overview when its scenario was switched off */
+  protected readonly shownTab = computed(() => (this.tabs().some((t) => t.key === this.tab()) ? this.tab() : 'overview'));
+  protected readonly activeRunCount = computed(() => this.store.activeRuns().length);
+
+  protected setBike(b: BikeLevel): void {
+    this.store.bike.set(b);
+    if (b !== 'none') { this.tab.set('traffic'); this.showDetails.set(true); }
+  }
+
   protected setGold(p: GoldPolicy): void {
     const was = this.store.goldPolicy();
     this.store.goldPolicy.set(p);
+    if (p !== 'off') { this.tab.set('gold'); this.showDetails.set(true); }
     if (p !== 'off' && was === 'off') {
       this.store.metricKey.set(HG_METRIC);
       if (!this.store.destKinds().includes('mine_gold')) this.store.destKinds.update((ks) => [...ks, 'mine_gold']);
@@ -149,7 +178,6 @@ export class App {
   protected readonly powerStats = computed(() => powerStats(this.powerRow()));
   protected readonly priceStats = computed(() => priceStats(this.powerRow()));
   protected readonly verdict = computed(() => verdict(this.powerRow()));
-  protected readonly solarRun = computed(() => (this.store.national.value().at(-1)?.solar_households ?? 0) > 5000);
 
   protected readonly ranking = computed(() => {
     const m = this.store.metric();
@@ -157,49 +185,6 @@ export class App {
     return this.store.mapAreas().filter((a) => a.level === 'resort')
       .sort((a, b) => Number(b[m.key]) - Number(a[m.key]))
       .map((a) => ({ id: a.area_id, name: a.resort, district: a.district, value: formatValue(Number(a[m.key]), m) }));
-  });
-
-  /** colour classes of the map for the legend */
-  protected readonly scaleKey = computed(() => {
-    const m = this.store.metric();
-    return colorClasses(this.store.colorDomain(), m).map((c) => ({ color: c.color, label: formatValue(c.from, m) }));
-  });
-
-  protected readonly MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  private yearIdx(): number { return Math.max(0, this.store.periods().indexOf(this.store.period())); }
-
-  /** the one timeline: its range and position at the chosen zoom */
-  protected readonly tl = computed(() => {
-    const ps = this.store.periods(), n = Math.max(1, ps.length), y = this.yearIdx(), m = this.store.month() - 1, h = this.store.hour();
-    if (this.store.zoom() === 'year') {
-      return { max: 12 * 24 - 1, value: m * 24 + h, ticks: this.MONTHS.map((x, i) => (i % 2 === 0 ? x : '·')), aria: 'Month and hour of the year' };
-    }
-    if (this.store.zoom() === 'day') {
-      return { max: 23, value: h, ticks: ['0:00', '6:00', '12:00', '18:00', '23:00'], aria: 'Hour of the day' };
-    }
-    return { max: n * 12 - 1, value: y * 12 + m, ticks: ps.map((p, i) => (i % 2 === 0 ? periodLabel(p) : '·')), aria: 'Year and month' };
-  });
-
-  protected slide(v: number): void {
-    const z = this.store.zoom();
-    if (z === 'years') {
-      this.store.periodIndex.set(Math.floor(v / 12));
-      this.store.month.set((v % 12) + 1);
-    } else if (z === 'year') {
-      this.store.month.set(Math.floor(v / 24) + 1);
-      this.store.hour.set(v % 24);
-    } else this.store.hour.set(v);
-  }
-
-  protected readonly timeLabel = computed(() =>
-    this.store.hasHourly() ? `${this.MONTHS[this.store.month() - 1]} ${periodLabel(this.store.period())} · ${this.store.hour()}:00` : periodLabel(this.store.period()));
-
-  protected readonly playHint = computed(() => {
-    if (!this.store.hasHourly()) return 'Play steps through the years.';
-    const z = this.store.zoom();
-    return z === 'years' ? `Play steps month by month through all years, at ${this.store.hour()}:00 (traffic: the year's average day).`
-      : z === 'year' ? 'Play steps hour by hour through every month, then the next year.'
-      : `Play loops the 24 hours of ${this.MONTHS[this.store.month() - 1]} ${periodLabel(this.store.period())}.`;
   });
 
   protected readonly jamSeries = computed<Series[]>(() => {
