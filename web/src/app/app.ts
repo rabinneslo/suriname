@@ -178,6 +178,23 @@ export class App {
   // electricity and rooftop solar
   protected readonly powerColors = POWER_COLORS;
   protected readonly powerRow = computed(() => rowFor(this.store.national.value(), this.store.period()));
+  /** the state budget of the year (from the national results) */
+  protected readonly budgetLines = computed(() => {
+    const r = this.powerRow() as unknown as Record<string, number> | null;
+    if (!r || r['budget_revenue_srd_bn'] === undefined) return [];
+    const f = (k: string) => (r[k] ?? 0).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    const lines: [string, string][] = [
+      ['Revenue (without loans)', f('budget_revenue_srd_bn')],
+      ['  of which taxes households pay', f('budget_taxes_paid_by_households_srd_bn')],
+      ['  of which oil', f('budget_oil_revenue_srd_bn')],
+      ['Spending', f('budget_spending_srd_bn')],
+      ['  wages, AOV, allowances, assistance', f('budget_wages_srd_bn') + ' · ' + f('budget_aov_srd_bn') + ' · ' + f('budget_child_allowance_srd_bn') + ' · ' + f('budget_social_assistance_srd_bn')],
+      ['  interest', f('budget_interest_srd_bn')],
+      ['Balance', f('budget_balance_srd_bn')],
+    ];
+    if (r['budget_saved_in_fund_srd_bn']) lines.push(['Oil money saved · debt repaid', f('budget_saved_in_fund_srd_bn') + ' · ' + f('budget_debt_repaid_srd_bn')]);
+    return lines;
+  });
   protected readonly peakSeries = computed(() => peakSeries(this.store.national.value()));
   protected readonly powerYears = computed(() => powerYears(this.store.national.value()));
   protected readonly powerStats = computed(() => powerStats(this.powerRow()));
