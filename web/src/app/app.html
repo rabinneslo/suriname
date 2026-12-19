@@ -22,8 +22,9 @@
       </label>
       <label>Weather
         <select data-testid="weather" (change)="setWeather($any(value($event)))" [disabled]="!store.hasHourly()">
-          <option value="dry" [selected]="store.weather() === 'dry'">Dry</option>
-          <option value="rain" [selected]="store.weather() === 'rain'">Heavy rain in the rush hours (low streets flood)</option>
+          <option value="auto" [selected]="store.weatherChoice() === 'auto'">As the calendar has it (1-6 heavy-rain days a month)</option>
+          <option value="dry" [selected]="store.weatherChoice() === 'dry'">Always dry</option>
+          <option value="rain" [selected]="store.weatherChoice() === 'rain'">Heavy rain every day in the rush hours</option>
         </select>
       </label>
       <label>Cycle paths

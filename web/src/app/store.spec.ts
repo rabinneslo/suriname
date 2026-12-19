@@ -2,7 +2,8 @@ import { TestBed } from '@angular/core/testing';
 import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { ApplicationRef } from '@angular/core';
-import { Store, nextTime } from './store';
+import { Store } from './store';
+import { hourOf, when } from './calendar';
 import { tableFromArrays, tableToIPC } from 'apache-arrow';
 
 /** a binary (Arrow) traffic answer with no roads */
@@ -50,14 +51,14 @@ describe('Store', () => {
     expect(areas.request.params.get('period')).toBe('Baseline');
   });
 
-  it('keeps the year index within the periods of the run', async () => {
+  it('keeps the clock within the years of the run', async () => {
     await loadScenarios();
-    store.periodIndex.set(5);
+    store.t.set(hourOf(2031, 6, 1, 8));
     http.expectOne('/api/runs/8/periods').flush(['Baseline', '2027']);
     await flush();
-    expect(store.periodIndex()).toBe(1);
-    store.stepPeriod();
-    expect(store.periodIndex()).toBe(0);
+    expect(store.when().year).toBe(2027);
+    expect(store.period()).toBe('2027');
+    expect(store.t()).toBe(store.tEnd());
   });
 
   it('reloads periods when the selected run reports a new year', async () => {
@@ -82,14 +83,20 @@ describe('Store', () => {
 
 describe('Store clock', () => {
   const ps = ['Baseline', '2027', '2028'];
-  it('steps hours through the months, then the next year; loops a day; steps months', () => {
-    expect(nextTime({ period: '2027', month: 12, hour: 23 }, ps, 'year', true)).toEqual({ period: '2028', month: 1, hour: 0 });
-    expect(nextTime({ period: '2027', month: 3, hour: 23 }, ps, 'year', true)).toEqual({ period: '2027', month: 4, hour: 0 });
-    expect(nextTime({ period: '2027', month: 3, hour: 23 }, ps, 'day', true)).toEqual({ period: '2027', month: 3, hour: 0 });
-    expect(nextTime({ period: '2027', month: 3, hour: 7 }, ps, 'day', true)).toEqual({ period: '2027', month: 3, hour: 8 });
-    expect(nextTime({ period: '2027', month: 3, hour: 7 }, ps, 'years', true)).toEqual({ period: '2027', month: 4, hour: 7 });
-    expect(nextTime({ period: '2028', month: 12, hour: 7 }, ps, 'years', true)).toEqual({ period: 'Baseline', month: 1, hour: 7 });
-    expect(nextTime({ period: '2027', month: 5, hour: 7 }, ps, 'years', false)).toEqual({ period: '2028', month: 5, hour: 7 });
+  it('moves forward in real time by the chosen step and starts again after the last year', () => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    const s = TestBed.inject(Store);
+    Object.defineProperty(s, 'hasHourly', { value: () => true });
+    Object.defineProperty(s, 'periods', { value: () => ps });
+    const at = (t: number) => { const w = when(t); return `${w.iso} ${w.hour}`; };
+    s.step.set('hour');
+    expect(at(s.nextT(hourOf(2027, 12, 31, 23)))).toBe('2028-01-01 0');
+    s.step.set('day');
+    expect(at(s.nextT(hourOf(2027, 2, 28, 7)))).toBe('2027-03-01 7');
+    s.step.set('month');
+    expect(at(s.nextT(hourOf(2027, 1, 31, 7)))).toBe('2027-02-28 7');
+    s.step.set('week');
+    expect(at(s.nextT(hourOf(2028, 12, 30, 7)))).toBe('2026-01-01 7');   // past the run's last year: back to the start
   });
 
   it('a tick moves the clock and fetches the step after it ahead of time', async () => {
@@ -100,11 +107,11 @@ describe('Store clock', () => {
     Object.defineProperty(s, 'hasHourly', { value: () => true });
     Object.defineProperty(s, 'runId', { value: () => 8 });
     Object.defineProperty(s, 'periods', { value: () => ps });
-    s.zoom.set('day');
-    s.hour.set(5);
+    s.step.set('hour');
+    s.t.set(hourOf(2027, 3, 3, 5));
     for (let i = 0; i < 3; i++) {   // answer the resources' own requests
       app.tick();
-      http.match(() => true).forEach((r) => r.flush(r.request.url.endsWith('traffic') ? trafficBuf(5) : []));
+      http.match(() => true).forEach((r) => r.flush(r.request.url.endsWith('traffic') ? trafficBuf(5) : r.request.url.endsWith('/day') ? { rows: [], source: 'simulated', simulated_date: null } : []));
       await Promise.resolve();
     }
     app.tick();

@@ -238,3 +238,18 @@ def test_heavy_rain_slows_traffic(client):
     assert wet['weather']['raining'] and wet['weather']['flooded_km'] > 0
     assert sum(h['delay_hours'] for h in wet['hours']) >= sum(h['delay_hours'] for h in wet['dry']['hours'])
     assert client.get(f'/api/runs/{client.run_id}/traffic', params={'weather': 'snow'}).status_code == 422
+
+
+def test_a_real_date(client):
+    from app.db import pool
+    with pool.connection() as conn:
+        conn.execute("""INSERT INTO hourly_day (run_id, date, hour, day_type, district, car_trips) VALUES
+                        (%s, '2027-03-03', 7, 'weekday', 'Para', 50), (%s, '2027-03-07', 7, 'sunday', 'Para', 5)""", (client.run_id, client.run_id))
+    d = client.get(f'/api/runs/{client.run_id}/day', params={'date': '2027-03-03'}).json()
+    assert d['source'] == 'simulated' and d['rows'][0]['car_trips'] == 50
+    # a Wednesday that was not simulated takes the simulated weekday of its month; a holiday counts as a Sunday
+    d = client.get(f'/api/runs/{client.run_id}/day', params={'date': '2027-03-10'}).json()
+    assert d['simulated_date'] == '2027-03-03' and d['day_type'] == 'weekday'
+    gf = client.get(f'/api/runs/{client.run_id}/day', params={'date': '2027-03-26'}).json()   # Good Friday
+    assert gf['day_type'] == 'sunday' and gf['simulated_date'] == '2027-03-07'
+    assert client.get(f'/api/runs/{client.run_id}/day', params={'date': '27-1-1'}).status_code == 422
