@@ -55,6 +55,9 @@ export interface TrafficSummary {
   jam_km: number;
   busy_km: number;
   delay_hours: number;
+  weather?: { kind: 'dry' | 'rain'; raining: boolean; rain_hours: number[]; heavy_rain_days_by_month: Record<string, number>; flooded_km: number };
+  /** with rain: the same day dry */
+  dry?: { hours: TrafficHour[]; jam_km: number; busy_km: number; delay_hours: number };
   /** with cycle paths: the same numbers without them, and what the paths do */
   today?: { hours: TrafficHour[]; jam_km: number; busy_km: number; delay_hours: number };
   bike?: BikeEffect;

@@ -37,7 +37,7 @@ DAYS_PER_YEAR = 300      # weekday-like days (weekdays and Saturdays). GUESS
 ADULT_DEATH_RATE = 0.004 # deaths per adult (20-64) per year in Suriname. GUESS from the crude death rate (~7 per 1,000)
 HEAT_RR_100MIN = 0.90    # WHO HEAT: relative risk of dying at 100 min cycling a week
 HEAT_MAX_BENEFIT = 0.45
-CAR_L_PER_KM, MOPED_L_PER_KM, CO2_KG_PER_L = 0.08, 0.025, 2.3
+CAR_L_PER_KM, MOPED_L_PER_KM, CO2_KG_PER_L = 0.09, 0.025, 2.3   # the same as traffic.fuel_year
 
 
 @numba.njit(cache=True)

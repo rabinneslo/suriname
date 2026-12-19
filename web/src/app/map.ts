@@ -128,7 +128,7 @@ export class MapView implements OnDestroy {
       this.map.setLayoutProperty('houses', 'visibility', houses ? 'visible' : 'none');
       for (const id of ['vehicles', 'encounters']) this.map.setLayoutProperty(id, 'visibility', vehicles ? 'visible' : 'none');
       // the volumes follow the run, year, day type and month
-      this.store.runId(); this.store.period(); this.store.dayType(); this.store.trafficMonth(); this.store.hasHourly();
+      this.store.runId(); this.store.period(); this.store.dayType(); this.store.trafficMonth(); this.store.hasHourly(); this.store.weather();
       if (vehicles) void this.startTraffic(); else this.stopTraffic();
     });
     // re-place road users when the hour, day type or year changes
@@ -149,6 +149,7 @@ export class MapView implements OnDestroy {
     // every car of the households in view with its day plan (zoomed in)
     effect(() => {
       const runId = this.store.runId(), period = this.store.period(), day = this.store.dayType(), bike = this.store.bike();
+      this.store.weather();
       this.view();
       const on = this.ready() && this.store.showVehicles() && this.store.carMode() === 'day' && !!this.map && this.map.getZoom() >= DAY_ZOOM;
       if (!on || !runId || !this.map) { this.cars.set(null); return; }
@@ -156,7 +157,7 @@ export class MapView implements OnDestroy {
       const bbox = [b.getWest() - mx, b.getSouth() - my, b.getEast() + mx, b.getNorth() + my].map((x) => x.toFixed(4)).join(',');
       this.carsAbort?.abort();
       const ctl = (this.carsAbort = new AbortController());
-      const q = new URLSearchParams({ period, day_type: day, bike, bbox, month: String(this.store.trafficMonth()) });
+      const q = new URLSearchParams({ period, day_type: day, bike, bbox, month: String(this.store.trafficMonth()), weather: this.store.weather() });
       fetch(`${window.location.origin}/api/runs/${runId}/cars?${q}`, { signal: ctl.signal })
         .then((r) => (r.ok ? r.json() : null))
         .then((d: CarsResponse | null) => { if (!ctl.signal.aborted) this.cars.set(d); })
@@ -189,7 +190,7 @@ export class MapView implements OnDestroy {
       const bbox = [b.getWest() - mx, b.getSouth() - my, b.getEast() + mx, b.getNorth() + my].map((x) => x.toFixed(4)).join(',');
       this.tripsAbort?.abort();
       const ctl = (this.tripsAbort = new AbortController());
-      const q = new URLSearchParams({ period, day_type: day, hour: String(hour), limit: '400', bbox, bike: this.store.bike(), month: String(this.store.trafficMonth()) });
+      const q = new URLSearchParams({ period, day_type: day, hour: String(hour), limit: '400', bbox, bike: this.store.bike(), month: String(this.store.trafficMonth()), weather: this.store.weather() });
       fetch(`${window.location.origin}/api/runs/${runId}/trips?${q}`, { signal: ctl.signal })
         .then((r) => (r.ok ? r.json() : null))
         .then((d: TripsResponse | null) => { if (!ctl.signal.aborted) this.trips.set(d); })
@@ -497,7 +498,7 @@ export class MapView implements OnDestroy {
     // volumes from the household traffic model of the chosen run and time (the same trips as the jams)
     const runId = this.store.runId();
     const q = runId && this.store.hasHourly()
-      ? new URLSearchParams({ run_id: String(runId), period: this.store.period(), day_type: this.store.dayType(), month: String(this.store.trafficMonth()) }).toString()
+      ? new URLSearchParams({ run_id: String(runId), period: this.store.period(), day_type: this.store.dayType(), month: String(this.store.trafficMonth()), weather: this.store.weather() }).toString()
       : '';
     if ((q !== this.trafficKey || !this.traffic()) && !this.loadingTraffic) {
       this.loadingTraffic = true;

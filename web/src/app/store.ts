@@ -58,6 +58,8 @@ export class Store {
   readonly destKinds = signal<string[]>(DEST_KINDS.map((k) => k.key));
   /** scenario: separated cycle paths (some car and moped trips switch to a bike) */
   readonly bike = signal<BikeLevel>('none');
+  /** scenario: heavy rain in the morning and afternoon rush, low streets flood */
+  readonly weather = signal<'dry' | 'rain'>('dry');
   /**
    * one clock for the hour and year bars: 'day' loops the hours of the chosen year; 'years' runs through each year's
    * day hour by hour and then moves on to the next year (years only, when the run has no hourly results)
@@ -148,7 +150,7 @@ export class Store {
   readonly hasHourly = computed(() => this.hourly.value().length > 0);
   /** every household's trips loaded onto the roads for the chosen hour: jams, busy roads, people at destinations */
   readonly traffic = httpResource<TrafficSummary | null>(
-    () => (this.runId() && this.hasHourly() ? { url: `/api/runs/${this.runId()}/traffic`, params: { period: this.period(), day_type: this.dayType(), hour: this.hour(), bike: this.bike(), month: this.trafficMonth() } } : undefined),
+    () => (this.runId() && this.hasHourly() ? { url: `/api/runs/${this.runId()}/traffic`, params: { period: this.period(), day_type: this.dayType(), hour: this.hour(), bike: this.bike(), month: this.trafficMonth(), weather: this.weather() } } : undefined),
     { defaultValue: null },
   );
   /** the last traffic answer, kept while the next hour loads (so the map does not flash) */
@@ -156,6 +158,11 @@ export class Store {
     source: () => (this.traffic.hasValue() ? this.traffic.value() : null),
     computation: (v, prev) => v ?? (this.hasHourly() ? prev?.value ?? null : null),
   });
+  /** household petrol over the year (all day types, short and long trips) */
+  readonly fuel = httpResource<{ petrol_ml_year: number; long_share_pct: number; with_long: { car_km_year_mn: number; co2_kt_year: number }; compare: { household_survey_ml: number; eia_petrol_all_uses_ml: number } } | null>(
+    () => (this.runId() && this.hasHourly() ? { url: `/api/runs/${this.runId()}/fuel`, params: { period: this.period() } } : undefined),
+    { defaultValue: null },
+  );
   readonly householdDay = httpResource<HouseholdDay | null>(
     () => (this.selectedHh() !== null && this.runId()
       ? { url: `/api/runs/${this.runId()}/households/${this.selectedHh()}`, params: { period: this.period(), day_type: this.dayType(), bike: this.bike(), month: this.trafficMonth() } }

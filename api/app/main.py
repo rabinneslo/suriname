@@ -11,7 +11,7 @@ from .events import broadcaster
 from . import trips as trip_planner
 from . import cars as car_plans
 import numpy as np
-from .traffic import model as traffic_model
+from .traffic import WEATHER, model as traffic_model
 from .bikes import LABELS as BIKE_LABELS
 from . import gold
 from .validation import SCENARIOS, HOURS, DAY_TYPES, valid_period, valid_years
@@ -234,7 +234,7 @@ def geo_disputed():
 
 
 @app.get('/api/geo/traffic')
-def geo_traffic(run_id: int | None = None, period: str = 'Baseline', day_type: str = 'weekday', month: int = MONTH):
+def geo_traffic(run_id: int | None = None, period: str = 'Baseline', day_type: str = 'weekday', month: int = MONTH, weather: str = 'dry'):
     """All roads with vehicles (and mopeds) per day, for the moving-traffic layer. With run_id: from the household
     traffic model of that run, year and day (the same trips as the jams); without: the first traffic model's volumes."""
     if run_id is None:
@@ -243,7 +243,7 @@ def geo_traffic(run_id: int | None = None, period: str = 'Baseline', day_type: s
             ST_AsGeoJSON(ST_SimplifyPreserveTopology(geom, 0.0001), 5)::json AS geometry
             FROM roads WHERE daily_vehicles > 0""")
     check_day(period, day_type)
-    day = traffic_model.daily(traffic_result(run_id, period, day_type, 'none', month))
+    day = traffic_model.daily(traffic_result(run_id, period, day_type, 'none', month, weather))
     rows = fetch_all("""SELECT id, class, daily_vehicles, daily_mopeds, ST_AsGeoJSON(ST_SimplifyPreserveTopology(geom, 0.0001), 5) AS g FROM roads""")
     feats = []
     for r in rows:
@@ -273,11 +273,13 @@ def check_day(period: str, day_type: str) -> None:
         raise HTTPException(422, f'day_type must be one of {DAY_TYPES}')
 
 
-def traffic_result(run_id: int, period: str, day_type: str, bike: str = 'none', month: int = 0):
+def traffic_result(run_id: int, period: str, day_type: str, bike: str = 'none', month: int = 0, weather: str = 'dry'):
+    if weather not in WEATHER:
+        raise HTTPException(422, f'weather must be one of {WEATHER}')
     if bike not in BIKE_LABELS:
         raise HTTPException(422, f'bike must be one of {sorted(BIKE_LABELS)}')
     traffic_model.ensure(health()['data_version'])
-    res = traffic_model.result(run_id, period, day_type, bike, month)
+    res = traffic_model.result(run_id, period, day_type, bike, month, weather)
     if res is None:
         raise HTTPException(404, 'this run has no hourly results for that year and day type')
     return res
@@ -285,25 +287,40 @@ def traffic_result(run_id: int, period: str, day_type: str, bike: str = 'none', 
 
 @app.get('/api/runs/{run_id}/traffic')
 def traffic(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', hour: int = Query(7, ge=0, le=23),
-            bike: str = 'none', month: int = MONTH):
+            bike: str = 'none', month: int = MONTH, weather: str = 'dry'):
     """Every household's car and moped trips this hour on the road network: vehicles and v/c per road
     (roads: [road id, v/c, vehicles per hour]), jams by hour, the worst roads, and people at each destination
     (destinations: [id, people there this hour, vehicles arriving per day]). The first call for a year takes ~10 s.
     bike=main|all: with cycle paths (some car and moped trips move to bikes); adds `today` (the hours without them)
     and `bike` (trips that switch, new cyclists, health and fuel)."""
     check_day(period, day_type)
-    out = traffic_model.summary(traffic_result(run_id, period, day_type, bike, month), hour)
+    out = traffic_model.summary(traffic_result(run_id, period, day_type, bike, month, weather), hour)
     if bike != 'none':
-        today = traffic_model.summary(traffic_result(run_id, period, day_type, 'none', month), hour)
-        res = traffic_result(run_id, period, day_type, bike, month)
+        today = traffic_model.summary(traffic_result(run_id, period, day_type, 'none', month, weather), hour)
+        res = traffic_result(run_id, period, day_type, bike, month, weather)
         out['today'] = {k: today[k] for k in ('hours', 'jam_km', 'busy_km', 'delay_hours')}
         out['bike'] = res.dem.health
+    if weather != 'dry':   # the same day without the rain, to compare
+        dry = traffic_model.summary(traffic_result(run_id, period, day_type, bike, month, 'dry'), hour)
+        out['dry'] = {k: dry[k] for k in ('hours', 'jam_km', 'busy_km', 'delay_hours')}
+    return out
+
+
+@app.get('/api/runs/{run_id}/fuel')
+def fuel(run_id: int, period: str = 'Baseline'):
+    """Household car and moped kilometres and petrol in a year (weekdays, Saturdays, Sundays; short and long trips),
+    next to the survey's 237 and EIA's 262 million litres."""
+    check_period(period)
+    traffic_model.ensure(health()['data_version'])
+    out = traffic_model.fuel(run_id, period)
+    if not out:
+        raise HTTPException(404, 'this run has no hourly results for that year')
     return out
 
 
 @app.get('/api/runs/{run_id}/trips')
 def trips(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', hour: int = Query(7, ge=0, le=23),
-          limit: int = Query(400, ge=1, le=2000), bbox: str | None = None, bike: str = 'none', month: int = MONTH):
+          limit: int = Query(400, ge=1, le=2000), bbox: str | None = None, bike: str = 'none', month: int = MONTH, weather: str = 'dry'):
     """Car trips this hour from homes of car-owning households to their own destinations (or back), routed at this
     hour's speeds (a sample: one returned trip stands for `per_dot` trips)."""
     check_day(period, day_type)
@@ -314,7 +331,7 @@ def trips(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', hour
             assert len(box) == 4 and box[0] < box[2] and box[1] < box[3]
         except (ValueError, AssertionError):
             raise HTTPException(422, 'bbox must be west,south,east,north')
-    res = traffic_result(run_id, period, day_type, bike, month)
+    res = traffic_result(run_id, period, day_type, bike, month, weather)
     return trip_planner.plan(traffic_model.net(), res, hour, limit=limit, bbox=box)
 
 
@@ -331,13 +348,13 @@ def parse_bbox(bbox: str | None):
 
 @app.get('/api/runs/{run_id}/cars')
 def cars(run_id: int, bbox: str, period: str = 'Baseline', day_type: str = 'weekday', bike: str = 'none',
-         limit: int = Query(1500, ge=1, le=5000), month: int = MONTH):
+         limit: int = Query(1500, ge=1, le=5000), month: int = MONTH, weather: str = 'dry'):
     """Every car of the households in the box, with its day plan: legs from home to a destination and back
     (coordinates with clock times in minutes since midnight); between the legs the car is parked at the destination.
     Above `limit` cars an even spread of the households is returned (`shown` of `total`)."""
     check_day(period, day_type)
     box = parse_bbox(bbox)
-    res = traffic_result(run_id, period, day_type, bike, month)
+    res = traffic_result(run_id, period, day_type, bike, month, weather)
     net = traffic_model.net()
     rows = car_plans.in_box(net, box)
     total = int(net.hh_car[rows].sum())
@@ -349,7 +366,8 @@ def cars(run_id: int, bbox: str, period: str = 'Baseline', day_type: str = 'week
 
 
 @app.get('/api/runs/{run_id}/households/{hh_id}')
-def household(run_id: int, hh_id: int, period: str = 'Baseline', day_type: str = 'weekday', bike: str = 'none', month: int = MONTH):
+def household(run_id: int, hh_id: int, period: str = 'Baseline', day_type: str = 'weekday', bike: str = 'none', month: int = MONTH,
+              weather: str = 'dry'):
     """One household: who it is, where it goes (its fixed destinations) and the day of each of its cars."""
     check_day(period, day_type)
     row = fetch_one("""SELECT hh_id, area_id, district, hh_size, inc_pc, poor, sector, kwh, n_car, has_moped,
@@ -361,7 +379,7 @@ def household(run_id: int, hh_id: int, period: str = 'Baseline', day_type: str =
     dests, plans = {}, []
     res = None
     try:
-        res = traffic_result(run_id, period, day_type, bike, month)
+        res = traffic_result(run_id, period, day_type, bike, month, weather)
         net = traffic_model.net()
     except HTTPException:
         pass
