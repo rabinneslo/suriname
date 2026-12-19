@@ -64,6 +64,11 @@
           </select>
         </label>
       }
+      <label>Cycle paths (scenario)
+        <select data-testid="bike" (change)="store.bike.set($any(value($event)))" [disabled]="!store.hasHourly()">
+          @for (b of bikeLevels; track b.key) { <option [value]="b.key" [selected]="b.key === store.bike()">{{ b.label }}</option> }
+        </select>
+      </label>
       <label class="check"><input type="checkbox" data-testid="destinations" [checked]="store.showDestinations()" (change)="store.showDestinations.set(!store.showDestinations())" /> Schools, hospitals, offices, shops, ports, mines</label>
       @if (store.showDestinations()) {
         <div class="kinds" data-testid="dest-kinds">
@@ -136,6 +141,7 @@
       @if (store.roads() === 'jams' && store.trafficNow()) {
         <span data-testid="jam-legend"><i class="line" style="background:#4ade80"></i>free <i class="line" style="background:#facc15"></i>moderate <i class="line" style="background:#f97316"></i>busy <i class="line" style="background:#dc2626"></i>jam <i class="line" style="background:#7f1d1d"></i>heavy jam (vehicles against road capacity, {{ store.hour() }}:00)</span>
       }
+      @if (store.bike() !== 'none') { <span><i class="line" style="background:repeating-linear-gradient(90deg,#15803d 0 5px,transparent 5px 8px)"></i>cycle path (scenario)</span> }
       @if (store.showDestinations()) { <span>Icons: schools, hospitals, offices, shops, ports and mines (OpenStreetMap). The soft disc around one grows with the people there this hour.</span> }
       @if (store.showHouses()) { <span><i class="house car"></i>house of a household with a car <i class="house"></i>without (zoom in)</span> }
       @if (store.showDots() && !store.metric().hourly) { <span>Dots: income per person, red = low, green = high. Zoom in to see every household.</span> }
@@ -155,11 +161,11 @@
 
     @if (store.trafficNow(); as t) {
       <section class="jams" data-testid="jams">
-        <h3>Traffic jams at {{ t.hour }}:00 ({{ store.dayType() }})</h3>
+        <h3>Traffic jams at {{ t.hour }}:00 ({{ store.dayType() }}){{ t.bike ? ', with cycle paths' : '' }}</h3>
         <p class="big"><span data-testid="jam-km">{{ t.jam_km | number: '1.0-1' }}</span> km <small>of road in a jam</small></p>
         <p class="sub">{{ t.busy_km | number: '1.0-1' }} km busy (over 80% of capacity) · {{ t.delay_hours | number: '1.0-0' }} hours lost in traffic this hour</p>
         <app-line-chart [series]="jamSeries()" [xs]="hours.map(String)" [marker]="String(store.hour())" title="Kilometres of jammed and busy road through the day" />
-        <div class="keys"><span><i style="background:#dc2626"></i>km in a jam</span><span><i style="background:#f97316"></i>km busy</span></div>
+        <div class="keys"><span><i style="background:#dc2626"></i>km in a jam</span><span><i style="background:#f97316"></i>km busy</span>@if (t.today) {<span><i style="background:#9ca3af"></i>km in a jam without cycle paths</span>}</div>
         @if (t.top.length) {
           <ol class="ranking" data-testid="jam-roads">
             @for (r of t.top; track r.name) {
@@ -167,6 +173,24 @@
                 <span>{{ r.jam_km > 0 ? (r.jam_km | number: '1.1-1') + ' km jam' : 'busy' }} · {{ r.max_vc * 100 | number: '1.0-0' }}%</span></li>
             }
           </ol>
+        }
+        @if (t.bike && t.today; as today) {
+          <div class="bike" data-testid="bike-effect">
+            <h3>{{ t.bike.label }}</h3>
+            <p><b>{{ t.bike.car_trips_to_bike | number }}</b> car trips and <b>{{ t.bike.moped_trips_to_bike | number }}</b> moped trips a day move to the bike
+              ({{ 100 * t.bike.car_trips_to_bike / t.bike.car_trips_today | number: '1.0-1' }}% of car trips).</p>
+            <dl class="stats">
+              <dt>Jam at {{ t.hour }}:00</dt><dd>{{ t.jam_km | number: '1.0-1' }} km <small>(today {{ today.jam_km | number: '1.0-1' }})</small></dd>
+              <dt>Hours lost in traffic, whole day</dt><dd>{{ sumDelay(t.hours) | number: '1.0-0' }} <small>(today {{ sumDelay(today.hours) | number: '1.0-0' }})</small></dd>
+              <dt>New cyclists</dt><dd>{{ t.bike.new_cyclists | number }}</dd>
+              <dt>Cycling each</dt><dd>{{ t.bike.km_per_cyclist }} km a day, {{ t.bike.minutes_per_week }} min a week</dd>
+              <dt>Risk of dying early, for them</dt><dd>−{{ t.bike.mortality_risk_lower_pct }}%</dd>
+              <dt>Early deaths prevented</dt><dd>≈ {{ t.bike.deaths_prevented_year | number: '1.0-0' }} a year</dd>
+              <dt>Fuel saved</dt><dd>{{ t.bike.fuel_saved_litres_year / 1e6 | number: '1.1-1' }} million litres a year</dd>
+              <dt>CO₂ saved</dt><dd>{{ t.bike.co2_saved_tonnes_year | number }} tonnes a year</dd>
+            </dl>
+            <p class="note">Who switches depends on trip length and how much of the route has a cycle path (guesses from cities that built them; heat and rain lower it). Health: WHO HEAT, 100 min cycling a week = 10% lower risk of dying early. Fewer cars also means cleaner air and fewer crashes between cars and people on two wheels; those are not counted here.</p>
+          </div>
         }
         <p class="note">Every household with a car or moped drives to its own workplace, school, shop, clinic or office; v/c = vehicles an hour against what the road can carry. Lorries, buses and taxis are a 20% guess.</p>
       </section>

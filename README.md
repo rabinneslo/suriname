@@ -28,6 +28,9 @@ web (nginx) ──► api (FastAPI) ──► db (PostgreSQL 17 + PostGIS)
   sector, a school, a shop, a clinic, a government office: OpenStreetMap buildings, chosen by size and distance), the
   run's car and moped trips per district and hour go there over the quickest route, and vehicles per hour against road
   capacity show busy roads and jams (`/api/runs/{id}/traffic?hour=7`). The first request for a year takes about 10 s.
+  `&bike=main|all` is the cycle-path scenario (`api/app/bikes.py`): by trip length and how much of the route gets a
+  separated path, some car and moped trips switch to a bike; the rest is routed again, and the new cyclists' health
+  gain (WHO HEAT), fuel and CO2 saved are reported.
 * **web**: map coloured by resort (per year) or district (per hour), year bar and hour bar with play, trend per scenario,
   day profile, income histogram, sectors, resort ranking, and a form to start new runs. Roads coloured by how busy they
   are each hour, a list of the worst jams, and schools, hospitals, government, offices, shops, ports and mines as icons

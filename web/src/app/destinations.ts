@@ -55,6 +55,29 @@ export interface TrafficSummary {
   jam_km: number;
   busy_km: number;
   delay_hours: number;
+  /** with cycle paths: the same numbers without them, and what the paths do */
+  today?: { hours: TrafficHour[]; jam_km: number; busy_km: number; delay_hours: number };
+  bike?: BikeEffect;
+}
+
+export type BikeLevel = 'none' | 'main' | 'all';
+export const BIKE_LEVELS: { key: BikeLevel; label: string }[] = [
+  { key: 'none', label: 'None (today: hardly any)' },
+  { key: 'main', label: 'On all main roads' },
+  { key: 'all', label: 'On main roads and safe streets everywhere' },
+];
+/** road classes that get a cycle path at each level (null: every road) */
+export const BIKE_CLASSES: Record<Exclude<BikeLevel, 'none'>, string[] | null> = {
+  main: ['trunk', 'primary', 'secondary', 'tertiary', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link'],
+  all: null,
+};
+export interface BikeEffect {
+  label: string;
+  car_trips_today: number; moped_trips_today: number;
+  car_trips_to_bike: number; moped_trips_to_bike: number;
+  bike_trips: number; new_cyclists: number; bike_km_day: number; km_per_cyclist: number; minutes_per_week: number;
+  mortality_risk_lower_pct: number; deaths_prevented_year: number;
+  fuel_saved_litres_year: number; co2_saved_tonnes_year: number; route_share_with_path: number;
 }
 
 /** words for a v/c ratio */

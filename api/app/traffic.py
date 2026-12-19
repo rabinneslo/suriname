@@ -173,7 +173,7 @@ class Demand:
         self.roots = roots
         self.root_of_dest = root_of_dest
         n_nodes = len(net.node_xy)
-        pair_keys, pair_vals_to, pair_vals_back, arrive_vals = [], [], [], []
+        pair_keys, vals = [], {k: [] for k in ('car_to', 'mop_to', 'car_back', 'mop_back')}
         self.arrivals = np.zeros(len(net.dest_kind))    # vehicles arriving per day per destination
         for p in PURPOSES:
             dest = net.hh_dest[p]
@@ -203,30 +203,49 @@ class Demand:
             uk, inv = np.unique(key, return_inverse=True)
             gc = np.bincount(inv, weights=wcn[sel]); gm = np.bincount(inv, weights=wmn[sel])
             gd = uk // (len(roots) * n_nodes)
-            vt = np.zeros((24, len(uk))); vb = np.zeros((24, len(uk)))
+            v = {k: np.zeros((24, len(uk)), np.float32) for k in vals}
             for h in range(24):
                 car_h = T[gd, h] * gc; mop_h = M[gd, h] * gm
-                pcu = (car_h + MOPED_PCU * mop_h) * BACKGROUND
-                vt[h] = share[(p, 'to')][gd, h] * pcu
-                vb[h] = share[(p, 'back')][gd, h] * pcu
-            pair_keys.append(uk % (len(roots) * n_nodes)); pair_vals_to.append(vt); pair_vals_back.append(vb)
+                for d in ('to', 'back'):
+                    v[f'car_{d}'][h] = share[(p, d)][gd, h] * car_h
+                    v[f'mop_{d}'][h] = share[(p, d)][gd, h] * mop_h
+            pair_keys.append(uk % (len(roots) * n_nodes))
+            for k in vals:
+                vals[k].append(v[k])
             # arrivals per destination (vehicles, not PCU): per household, then summed by destination
             veh_day = np.zeros(len(sel))
             for h in range(24):
                 veh_day += share[(p, 'to')][hd[sel], h] * (T[hd[sel], h] * wcn[sel] + M[hd[sel], h] * wmn[sel])
             self.arrivals += np.bincount(dest[sel], weights=veh_day, minlength=len(self.arrivals))
         keys = np.concatenate(pair_keys) if pair_keys else np.zeros(0, np.int64)
-        vt = np.concatenate(pair_vals_to, axis=1) if pair_keys else np.zeros((24, 0))
-        vb = np.concatenate(pair_vals_back, axis=1) if pair_keys else np.zeros((24, 0))
-        # one entry per (tree, node), sorted by tree
+        # one entry per (tree, node), sorted by tree: cars and mopeds per hour, outbound and back
         uk, inv = np.unique(keys, return_inverse=True)
-        self.to = np.zeros((24, len(uk))); self.back = np.zeros((24, len(uk)))
-        for h in range(24):
-            self.to[h] = np.bincount(inv, weights=vt[h], minlength=len(uk))
-            self.back[h] = np.bincount(inv, weights=vb[h], minlength=len(uk))
+        for k in vals:
+            m = np.concatenate(vals[k], axis=1) if pair_keys else np.zeros((24, 0), np.float32)
+            out = np.zeros((24, len(uk)), np.float32)
+            for h in range(24):
+                out[h] = np.bincount(inv, weights=m[h], minlength=len(uk))
+            setattr(self, k, out)
         self.pair_root = (uk // n_nodes).astype(np.int64)
         self.pair_node = (uk % n_nodes).astype(np.int64)
         self.offsets = np.searchsorted(self.pair_root, np.arange(len(roots) + 1)).astype(np.int64)
+        self.bike_car = self.bike_mop = None       # share of car / moped trips per pair that switch to a bike
+        self.health: dict | None = None
+
+    def pcu(self, car: np.ndarray, mop: np.ndarray) -> np.ndarray:
+        """road load: cars and mopeds left after the switch to bikes, plus lorries, buses and taxis on top of today's trips"""
+        fc = 0 if self.bike_car is None else self.bike_car
+        fm = 0 if self.bike_mop is None else self.bike_mop
+        today = car + MOPED_PCU * mop
+        return (car * (1 - fc) + MOPED_PCU * mop * (1 - fm) + (BACKGROUND - 1) * today).astype(np.float64)
+
+    @property
+    def to(self) -> np.ndarray:
+        return self.pcu(self.car_to, self.mop_to)
+
+    @property
+    def back(self) -> np.ndarray:
+        return self.pcu(self.car_back, self.mop_back)
 
 
 def trip_roots(net: Network) -> tuple[np.ndarray, np.ndarray]:
@@ -276,7 +295,7 @@ def load(net: Network, dem: Demand, edge_hours: np.ndarray, hours: list[int], sy
     """vehicles per hour on every directed edge (rows: `hours`) with all trips on their quickest route"""
     E = len(net.src)
     flow = np.zeros((len(hours), E))
-    vt = np.ascontiguousarray(dem.to[hours]); vb = np.ascontiguousarray(dem.back[hours])
+    vt = np.ascontiguousarray(dem.to[hours]); vb = np.ascontiguousarray(dem.back[hours])  # PCU per pair
     g_in = graph(net, edge_hours, transpose=True)
     g_out = g_in if symmetric else graph(net, edge_hours, transpose=False)
     # only the trees that carry trips in these hours
@@ -311,8 +330,11 @@ class TrafficResult:
         self.dem = dem
 
 
-def assign(net: Network, rows: list[dict]) -> TrafficResult:
+def assign(net: Network, rows: list[dict], bike: str = 'none') -> TrafficResult:
     dem = Demand(net, rows)
+    if bike != 'none':
+        from . import bikes
+        bikes.apply(net, dem, bike)   # some car and moped trips move to cycle paths
     hours = list(range(24))
     flow = load(net, dem, net.free_h, hours, symmetric=True)
     # route the busiest hours again with the travel times their own traffic causes, and average
@@ -347,8 +369,8 @@ class TrafficModel:
                 self._net = build_network()
             return self._net
 
-    def result(self, run_id: int, period: str, day_type: str) -> TrafficResult | None:
-        key = (run_id, period, day_type)
+    def result(self, run_id: int, period: str, day_type: str, bike: str = 'none') -> TrafficResult | None:
+        key = (run_id, period, day_type, bike)
         with self._lock:
             if key in self._results:
                 self._results.move_to_end(key)
@@ -362,7 +384,7 @@ class TrafficModel:
                                 WHERE run_id = %s AND period = %s AND day_type = %s''', (run_id, period, day_type))
             if not rows:
                 return None
-            res = assign(self.net(), rows)
+            res = assign(self.net(), rows, bike)
             with self._lock:
                 self._results[key] = res
                 while len(self._results) > 8:

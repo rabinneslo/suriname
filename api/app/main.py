@@ -10,6 +10,7 @@ from .db import pool, fetch_all, fetch_one
 from .events import broadcaster
 from . import trips as trip_planner
 from .traffic import model as traffic_model
+from .bikes import LABELS as BIKE_LABELS
 from .validation import SCENARIOS, HOURS, DAY_TYPES, valid_period, valid_years
 
 PERIOD_ORDER = "CASE WHEN period = 'Baseline' THEN '0' ELSE period END"
@@ -196,26 +197,37 @@ def check_day(period: str, day_type: str) -> None:
         raise HTTPException(422, f'day_type must be one of {DAY_TYPES}')
 
 
-def traffic_result(run_id: int, period: str, day_type: str):
+def traffic_result(run_id: int, period: str, day_type: str, bike: str = 'none'):
+    if bike not in BIKE_LABELS:
+        raise HTTPException(422, f'bike must be one of {sorted(BIKE_LABELS)}')
     traffic_model.ensure(health()['data_version'])
-    res = traffic_model.result(run_id, period, day_type)
+    res = traffic_model.result(run_id, period, day_type, bike)
     if res is None:
         raise HTTPException(404, 'this run has no hourly results for that year and day type')
     return res
 
 
 @app.get('/api/runs/{run_id}/traffic')
-def traffic(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', hour: int = Query(7, ge=0, le=23)):
+def traffic(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', hour: int = Query(7, ge=0, le=23),
+            bike: str = 'none'):
     """Every household's car and moped trips this hour on the road network: vehicles and v/c per road
     (roads: [road id, v/c, vehicles per hour]), jams by hour, the worst roads, and people at each destination
-    (destinations: [id, people there this hour, vehicles arriving per day]). The first call for a year takes ~10 s."""
+    (destinations: [id, people there this hour, vehicles arriving per day]). The first call for a year takes ~10 s.
+    bike=main|all: with cycle paths (some car and moped trips move to bikes); adds `today` (the hours without them)
+    and `bike` (trips that switch, new cyclists, health and fuel)."""
     check_day(period, day_type)
-    return traffic_model.summary(traffic_result(run_id, period, day_type), hour)
+    out = traffic_model.summary(traffic_result(run_id, period, day_type, bike), hour)
+    if bike != 'none':
+        today = traffic_model.summary(traffic_result(run_id, period, day_type), hour)
+        res = traffic_result(run_id, period, day_type, bike)
+        out['today'] = {k: today[k] for k in ('hours', 'jam_km', 'busy_km', 'delay_hours')}
+        out['bike'] = res.dem.health
+    return out
 
 
 @app.get('/api/runs/{run_id}/trips')
 def trips(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', hour: int = Query(7, ge=0, le=23),
-          limit: int = Query(400, ge=1, le=2000), bbox: str | None = None):
+          limit: int = Query(400, ge=1, le=2000), bbox: str | None = None, bike: str = 'none'):
     """Car trips this hour from homes of car-owning households to their own destinations (or back), routed at this
     hour's speeds (a sample: one returned trip stands for `per_dot` trips)."""
     check_day(period, day_type)
@@ -226,7 +238,7 @@ def trips(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', hour
             assert len(box) == 4 and box[0] < box[2] and box[1] < box[3]
         except (ValueError, AssertionError):
             raise HTTPException(422, 'bbox must be west,south,east,north')
-    res = traffic_result(run_id, period, day_type)
+    res = traffic_result(run_id, period, day_type, bike)
     return trip_planner.plan(traffic_model.net(), res, hour, limit=limit, bbox=box)
 
 

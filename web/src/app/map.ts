@@ -4,7 +4,7 @@ import { Store } from './store';
 import { colorScale, formatValue, hourlyValue, matchExpression, resortColours } from './metrics';
 import { Traffic, TrafficRoad, hourShares, CONFLICT_KM } from './vehicles';
 import { TripsResponse, nearOthers, tripPosition } from './trips';
-import { DEST_KEY_EXPR, DEST_KIND, DEST_KINDS, badge, destKey, vcLabel } from './destinations';
+import { BIKE_CLASSES, DEST_KEY_EXPR, DEST_KIND, DEST_KINDS, badge, destKey, vcLabel } from './destinations';
 
 /** guess: people walking or cycling on the road per car trip (the simulation has no walking trips yet) */
 const WALK_PER_CAR_TRIP = 0.3;
@@ -146,7 +146,7 @@ export class MapView implements OnDestroy {
       const bbox = [b.getWest() - mx, b.getSouth() - my, b.getEast() + mx, b.getNorth() + my].map((x) => x.toFixed(4)).join(',');
       this.tripsAbort?.abort();
       const ctl = (this.tripsAbort = new AbortController());
-      const q = new URLSearchParams({ period, day_type: day, hour: String(hour), limit: '400', bbox });
+      const q = new URLSearchParams({ period, day_type: day, hour: String(hour), limit: '400', bbox, bike: this.store.bike() });
       fetch(`${window.location.origin}/api/runs/${runId}/trips?${q}`, { signal: ctl.signal })
         .then((r) => (r.ok ? r.json() : null))
         .then((d: TripsResponse | null) => { if (!ctl.signal.aborted) this.trips.set(d); })
@@ -166,6 +166,14 @@ export class MapView implements OnDestroy {
         map.setFeatureState({ source: 'destinations', id }, { people });
         this.destPeople.set(id, [people, arrive]);
       }
+    });
+    // cycle paths of the scenario: a green dashed line beside the road
+    effect(() => {
+      const level = this.store.bike();
+      if (!this.ready() || !this.map) return;
+      this.map.setLayoutProperty('cycle-paths', 'visibility', level === 'none' ? 'none' : 'visible');
+      const classes = level === 'none' ? null : BIKE_CLASSES[level];
+      this.map.setFilter('cycle-paths', (classes ? ['in', ['get', 'class'], ['literal', classes]] : null) as never);
     });
     effect(() => {
       const on = this.store.showDestinations();
@@ -268,6 +276,14 @@ export class MapView implements OnDestroy {
               paint: {
                 'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, 3, 16, 5, 18, 8, 20, 20],
                 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#dc2626', 'circle-stroke-width': 1, 'circle-stroke-opacity': 0.8,
+              },
+            },
+            {
+              id: 'cycle-paths', type: 'line', source: 'roads', 'source-layer': 'roads', minzoom: 10, layout: { visibility: 'none' },
+              paint: {
+                'line-color': '#15803d', 'line-dasharray': [1.5, 1],
+                'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1, 15, 2, 18, 3],
+                'line-offset': ['interpolate', ['linear'], ['zoom'], 10, 2, 15, 5, 18, 10],
               },
             },
             {

@@ -4,7 +4,7 @@ import { firstValueFrom } from 'rxjs';
 import { AreaRow, DayType, HourlyRow, IncomeBin, Run, Scenario, SectorRow, SimEvent, TrendRow } from './models';
 import { EventsService } from './events.service';
 import { metricByKey, sortPeriods } from './metrics';
-import { DEST_KINDS, TrafficSummary } from './destinations';
+import { BikeLevel, DEST_KINDS, TrafficSummary } from './destinations';
 
 /** All app state as signals. Data follows the selection automatically (httpResource re-fetches when inputs change). */
 @Injectable({ providedIn: 'root' })
@@ -31,6 +31,8 @@ export class Store {
   /** schools, hospitals, offices, ... as icons on the map, and which kinds */
   readonly showDestinations = signal(true);
   readonly destKinds = signal<string[]>(DEST_KINDS.map((k) => k.key));
+  /** scenario: separated cycle paths (some car and moped trips switch to a bike) */
+  readonly bike = signal<BikeLevel>('none');
   readonly playing = signal(false);
   readonly hourPlaying = signal(false);
 
@@ -73,7 +75,7 @@ export class Store {
   readonly hasHourly = computed(() => this.hourly.value().length > 0);
   /** every household's trips loaded onto the roads for the chosen hour: jams, busy roads, people at destinations */
   readonly traffic = httpResource<TrafficSummary | null>(
-    () => (this.runId() && this.hasHourly() ? { url: `/api/runs/${this.runId()}/traffic`, params: { period: this.period(), day_type: this.dayType(), hour: this.hour() } } : undefined),
+    () => (this.runId() && this.hasHourly() ? { url: `/api/runs/${this.runId()}/traffic`, params: { period: this.period(), day_type: this.dayType(), hour: this.hour(), bike: this.bike() } } : undefined),
     { defaultValue: null },
   );
   /** the last traffic answer, kept while the next hour loads (so the map does not flash) */

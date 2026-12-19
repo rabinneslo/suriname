@@ -131,3 +131,24 @@ def test_traffic_jams_per_hour(client):
     assert d['jam_km'] == 0 and all(h['jam_km'] == 0 for h in d['hours'])
     assert sum(x[2] for x in d['destinations']) > 0      # vehicles arriving somewhere
     assert client.get(f'/api/runs/{client.run_id}/traffic', params={'period': '2030'}).status_code == 404
+
+
+def test_cycle_paths_move_trips_to_bikes(client):
+    if not seeded('households', 'destinations', 'roads'):
+        pytest.skip('database not seeded')
+    d = client.get(f'/api/runs/{client.run_id}/traffic', params={'hour': 7, 'bike': 'all'}).json()
+    b, today = d['bike'], d['today']
+    assert 0 < b['car_trips_to_bike'] < b['car_trips_today'] and b['new_cyclists'] > 0
+    assert 0 < b['mortality_risk_lower_pct'] <= 45 and b['co2_saved_tonnes_year'] >= 0
+    # fewer vehicles on the road, never more
+    veh_bike = sum(r[2] for r in d['roads'])
+    veh_today = sum(r[2] for r in client.get(f'/api/runs/{client.run_id}/traffic', params={'hour': 7}).json()['roads'])
+    assert veh_bike <= veh_today and len(today['hours']) == 24
+    assert client.get(f'/api/runs/{client.run_id}/traffic', params={'bike': 'everywhere'}).status_code == 422
+
+
+def test_shift_share_by_distance():
+    from app.bikes import shift_share
+    import numpy as np
+    s = shift_share(np.array([1.0, 4.0, 7.0, 10.0, 30.0]))
+    assert list(s) == sorted(s, reverse=True) and s[0] > 0.2 and s[-1] < 0.02

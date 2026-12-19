@@ -47,6 +47,8 @@ def plan(net: Network, res: TrafficResult, hour: int, limit: int = 400, seed: in
     if not rows or not sum(len(r) for r in rows):
         return {'trips': [], 'per_dot': 1, 'total_trips': 0}
     rows = np.concatenate(rows); weight = np.concatenate(weight); back = np.concatenate(back); purpose = np.array(purpose)
+    if dem.health:   # cycle paths: some of these trips are now made by bike
+        weight = weight * (1 - dem.health['car_trips_to_bike'] / max(1, dem.health['car_trips_today']))
     total = float(weight.sum())
     n_dots = int(min(limit, max(1, round(total))))
     picks = rng.choice(len(rows), size=n_dots, p=weight / total)
