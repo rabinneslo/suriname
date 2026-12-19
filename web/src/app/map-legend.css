@@ -1,0 +1,16 @@
+:host { position: absolute; left: 10px; top: 10px; z-index: 1; max-width: min(380px, calc(100% - 70px)); }
+.legend { background: #ffffffeb; padding: 6px 9px; border-radius: 6px; box-shadow: 0 1px 3px #0002; display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.fold { border: 1px solid #d1d5db; background: #fff; border-radius: 4px; font: inherit; font-size: 11px; padding: 0 6px; color: #4b5563; cursor: pointer; }
+.note, small { color: #4b5563; }
+.note { font-size: 11px; line-height: 1.35; }
+.scale { display: flex; align-items: center; flex-wrap: wrap; }
+.scale i { display: inline-block; width: 16px; height: 10px; }
+.scale small { margin-left: 6px; }
+i.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin: 0 3px 0 6px; }
+i.dot.car { background: #1d4ed8; } i.dot.moped { background: #ea580c; } i.dot.walk { background: #16a34a; } i.dot.parked { background: #475569; }
+i.dot.sun { background: #facc15; box-shadow: 0 0 0 1px #a16207; }
+i.ring { display: inline-block; width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid #dc2626; margin-right: 4px; vertical-align: -1px; }
+i.house { display: inline-block; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid #6b7280; background: #fff; margin: 0 3px 0 6px; vertical-align: -1px; }
+i.house.car { border-color: #2563eb; }
+i.line { display: inline-block; width: 14px; height: 4px; border-radius: 2px; margin: 0 3px 0 6px; vertical-align: 2px; }

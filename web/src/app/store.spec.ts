@@ -1,8 +1,9 @@
 import { TestBed } from '@angular/core/testing';
-import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { ApplicationRef } from '@angular/core';
-import { Store } from './store';
+import { Store, nextTime } from './store';
+import { cacheInterceptor } from './cache';
 import { EventsService } from './events.service';
 import { Run } from './models';
 
@@ -71,23 +72,42 @@ describe('Store', () => {
 });
 
 describe('Store clock', () => {
+  const ps = ['Baseline', '2027', '2028'];
   it('steps hours through the months, then the next year; loops a day; steps months', () => {
-    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    expect(nextTime({ period: '2027', month: 12, hour: 23 }, ps, 'year', true)).toEqual({ period: '2028', month: 1, hour: 0 });
+    expect(nextTime({ period: '2027', month: 3, hour: 23 }, ps, 'year', true)).toEqual({ period: '2027', month: 4, hour: 0 });
+    expect(nextTime({ period: '2027', month: 3, hour: 23 }, ps, 'day', true)).toEqual({ period: '2027', month: 3, hour: 0 });
+    expect(nextTime({ period: '2027', month: 3, hour: 7 }, ps, 'day', true)).toEqual({ period: '2027', month: 3, hour: 8 });
+    expect(nextTime({ period: '2027', month: 3, hour: 7 }, ps, 'years', true)).toEqual({ period: '2027', month: 4, hour: 7 });
+    expect(nextTime({ period: '2028', month: 12, hour: 7 }, ps, 'years', true)).toEqual({ period: 'Baseline', month: 1, hour: 7 });
+    expect(nextTime({ period: '2027', month: 5, hour: 7 }, ps, 'years', false)).toEqual({ period: '2028', month: 5, hour: 7 });
+  });
+
+  it('a tick moves the clock and fetches the step after it ahead of time', async () => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(withInterceptors([cacheInterceptor])), provideHttpClientTesting()] });
     const s = TestBed.inject(Store);
-    let years = 0;
-    s.stepPeriod = () => { years++; };
+    const http = TestBed.inject(HttpTestingController);
+    const app = TestBed.inject(ApplicationRef);
     Object.defineProperty(s, 'hasHourly', { value: () => true });
-    s.zoom.set('year');
-    s.month.set(12);
-    s.hour.set(23);
-    s.tick();
-    expect([s.month(), s.hour(), years]).toEqual([1, 0, 1]);   // 31 Dec 23:00 -> Jan 0:00 of the next year
+    Object.defineProperty(s, 'runId', { value: () => 8 });
+    Object.defineProperty(s, 'periods', { value: () => ps });
     s.zoom.set('day');
-    s.hour.set(23);
+    s.hour.set(5);
+    for (let i = 0; i < 3; i++) {   // answer the resources' own requests
+      app.tick();
+      http.match(() => true).forEach((r) => r.flush(r.request.url.endsWith('traffic') ? { hour: 5 } : []));
+      await Promise.resolve();
+    }
+    app.tick();
     s.tick();
-    expect([s.month(), s.hour(), years]).toEqual([1, 0, 1]);   // the day loops
-    s.zoom.set('years');
+    expect(s.hour()).toBe(6);
+    const ahead = http.match((r) => r.url === '/api/runs/8/traffic' && r.params.get('hour') === '7');
+    expect(ahead.length).toBe(1);
+    ahead[0].flush({ hour: 7 });
+    // the resource asks for hour 7 on the next step and gets the cached answer without a new request
     s.tick();
-    expect([s.month(), s.hour(), years]).toEqual([2, 0, 1]);   // month by month, same hour
+    app.tick();
+    await Promise.resolve();
+    expect(http.match((r) => r.url === '/api/runs/8/traffic' && r.params.get('hour') === '7').length).toBe(0);
   });
 });
