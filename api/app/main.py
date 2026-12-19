@@ -10,6 +10,7 @@ from .db import pool, fetch_all, fetch_one
 from .events import broadcaster
 from . import trips as trip_planner
 from . import cars as car_plans
+from . import arrow
 import numpy as np
 from .traffic import WEATHER, model as traffic_model
 from .bikes import LABELS as BIKE_LABELS
@@ -287,7 +288,7 @@ def traffic_result(run_id: int, period: str, day_type: str, bike: str = 'none', 
 
 @app.get('/api/runs/{run_id}/traffic')
 def traffic(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', hour: int = Query(7, ge=0, le=23),
-            bike: str = 'none', month: int = MONTH, weather: str = 'dry'):
+            bike: str = 'none', month: int = MONTH, weather: str = 'dry', format: str = 'json'):
     """Every household's car and moped trips this hour on the road network: vehicles and v/c per road
     (roads: [road id, v/c, vehicles per hour]), jams by hour, the worst roads, and people at each destination
     (destinations: [id, people there this hour, vehicles arriving per day]). The first call for a year takes ~10 s.
@@ -295,6 +296,7 @@ def traffic(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', ho
     and `bike` (trips that switch, new cyclists, health and fuel)."""
     check_day(period, day_type)
     out = traffic_model.summary(traffic_result(run_id, period, day_type, bike, month, weather), hour)
+    out = dict(out)
     if bike != 'none':
         today = traffic_model.summary(traffic_result(run_id, period, day_type, 'none', month, weather), hour)
         res = traffic_result(run_id, period, day_type, bike, month, weather)
@@ -303,7 +305,7 @@ def traffic(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', ho
     if weather != 'dry':   # the same day without the rain, to compare
         dry = traffic_model.summary(traffic_result(run_id, period, day_type, bike, month, 'dry'), hour)
         out['dry'] = {k: dry[k] for k in ('hours', 'jam_km', 'busy_km', 'delay_hours')}
-    return out
+    return arrow.traffic(out) if format == 'arrow' else out
 
 
 @app.get('/api/runs/{run_id}/fuel')
@@ -348,7 +350,7 @@ def parse_bbox(bbox: str | None):
 
 @app.get('/api/runs/{run_id}/cars')
 def cars(run_id: int, bbox: str, period: str = 'Baseline', day_type: str = 'weekday', bike: str = 'none',
-         limit: int = Query(1500, ge=1, le=5000), month: int = MONTH, weather: str = 'dry'):
+         limit: int = Query(1500, ge=1, le=5000), month: int = MONTH, weather: str = 'dry', format: str = 'json'):
     """Every car of the households in the box, with its day plan: legs from home to a destination and back
     (coordinates with clock times in minutes since midnight); between the legs the car is parked at the destination.
     Above `limit` cars an even spread of the households is returned (`shown` of `total`)."""
@@ -361,8 +363,9 @@ def cars(run_id: int, bbox: str, period: str = 'Baseline', day_type: str = 'week
     if total > limit:   # an even spread over the box, the same households every time
         keep = max(1, round(len(rows) * limit / total))
         rows = rows[np.linspace(0, len(rows) - 1, keep).round().astype(int)]
-    out = car_plans.plans(net, res, rows)
-    return {'cars': out, 'total': total, 'shown': len(out)}
+    out = {'cars': car_plans.plans(net, res, rows), 'total': total}
+    out['shown'] = len(out['cars'])
+    return arrow.cars(out) if format == 'arrow' else out
 
 
 @app.get('/api/runs/{run_id}/households/{hh_id}')

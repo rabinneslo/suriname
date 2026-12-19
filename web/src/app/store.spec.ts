@@ -3,6 +3,15 @@ import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { ApplicationRef } from '@angular/core';
 import { Store, nextTime } from './store';
+import { tableFromArrays, tableToIPC } from 'apache-arrow';
+
+/** a binary (Arrow) traffic answer with no roads */
+function trafficBuf(hour: number): ArrayBuffer {
+  const t = tableFromArrays({ id: new Int32Array(0), vc: new Float32Array(0), veh: new Float32Array(0), day: new Float32Array(0) });
+  t.schema.metadata.set('json', JSON.stringify({ hour, hours: [], top: [], destinations: [] }));
+  const b = tableToIPC(t, 'stream');
+  return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+}
 import { cacheInterceptor } from './cache';
 import { EventsService } from './events.service';
 import { Run } from './models';
@@ -95,7 +104,7 @@ describe('Store clock', () => {
     s.hour.set(5);
     for (let i = 0; i < 3; i++) {   // answer the resources' own requests
       app.tick();
-      http.match(() => true).forEach((r) => r.flush(r.request.url.endsWith('traffic') ? { hour: 5 } : []));
+      http.match(() => true).forEach((r) => r.flush(r.request.url.endsWith('traffic') ? trafficBuf(5) : []));
       await Promise.resolve();
     }
     app.tick();
@@ -103,7 +112,7 @@ describe('Store clock', () => {
     expect(s.hour()).toBe(6);
     const ahead = http.match((r) => r.url === '/api/runs/8/traffic' && r.params.get('hour') === '7');
     expect(ahead.length).toBe(1);
-    ahead[0].flush({ hour: 7 });
+    ahead[0].flush(trafficBuf(7));
     // the resource asks for hour 7 on the next step and gets the cached answer without a new request
     s.tick();
     app.tick();

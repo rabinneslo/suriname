@@ -154,3 +154,20 @@ DO $$ BEGIN
     ALTER TABLE hourly_profile ADD PRIMARY KEY (run_id, period, month, day_type, district, hour);
   END IF;
 END $$;
+
+-- traffic loaded onto the roads, computed once per run, year, month, day type, weather and cycle paths (api/app/
+-- precompute.py fills it after each run; the API computes and stores what is missing): vehicles per hour on every
+-- directed road edge, uint16, xz-compressed. data_version: the road network the edges belong to
+CREATE TABLE IF NOT EXISTS traffic_cache (
+  run_id int NOT NULL REFERENCES runs ON DELETE CASCADE,
+  period text NOT NULL, month smallint NOT NULL, day_type text NOT NULL, weather text NOT NULL, bike text NOT NULL,
+  data_version text NOT NULL,
+  flow bytea NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (run_id, period, month, day_type, weather, bike)
+);
+CREATE TABLE IF NOT EXISTS fuel_cache (
+  run_id int NOT NULL REFERENCES runs ON DELETE CASCADE,
+  period text NOT NULL, data_version text NOT NULL, data jsonb NOT NULL,
+  PRIMARY KEY (run_id, period)
+);

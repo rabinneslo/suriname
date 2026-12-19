@@ -7,6 +7,7 @@ import { areaDomain, hourlyValue, metricByKey, sortPeriods } from './metrics';
 import { BikeLevel, DEST_KINDS, TrafficSummary } from './destinations';
 import { GoldPolicy, GoldResult, HG_METRIC, withMercury } from './gold';
 import { HouseholdDay } from './cars';
+import { decodeTraffic } from './arrow';
 import { ResponseCache } from './cache';
 
 /**
@@ -33,7 +34,7 @@ export function hourlyReq(runId: number, period: string, dayType: DayType, month
 }
 export type Weather = 'dry' | 'rain';
 export function trafficReq(runId: number, period: string, dayType: DayType, hour: number, bike: BikeLevel, month: number, weather: Weather) {
-  return { url: `/api/runs/${runId}/traffic`, params: { period, day_type: dayType, hour, bike, month, weather } };
+  return { url: `/api/runs/${runId}/traffic`, params: { period, day_type: dayType, hour, bike, month, weather, format: 'arrow' } };
 }
 
 /**
@@ -180,9 +181,9 @@ export class Store {
   readonly nationalRow = computed(() => this.areas.value().find((a) => a.level === 'national') ?? null);
   readonly hasHourly = computed(() => this.hourly.value().length > 0);
   /** every household's trips loaded onto the roads for the chosen hour: jams, busy roads, people at destinations */
-  readonly traffic = httpResource<TrafficSummary | null>(
+  readonly traffic = httpResource.arrayBuffer<TrafficSummary | null>(
     () => (this.runId() && this.hasHourly() ? trafficReq(this.runId()!, this.period(), this.dayType(), this.hour(), this.bike(), this.trafficMonth(), this.weather()) : undefined),
-    { defaultValue: null },
+    { defaultValue: null, parse: decodeTraffic },   // binary (Arrow): a few times smaller and quicker to read
   );
   /** the last traffic answer, kept while the next hour loads (so the map does not flash) */
   readonly trafficNow = linkedSignal<TrafficSummary | null, TrafficSummary | null>({
@@ -259,7 +260,8 @@ export class Store {
     const reqs = [areasReq(runId, t.period)];
     if (hourly) {
       reqs.push(hourlyReq(runId, t.period, this.dayType(), t.month) as never);
-      reqs.push(trafficReq(runId, t.period, this.dayType(), t.hour, this.bike(), this.zoom() === 'years' ? 0 : t.month, this.weather()) as never);
+      const tr = trafficReq(runId, t.period, this.dayType(), t.hour, this.bike(), this.zoom() === 'years' ? 0 : t.month, this.weather());
+      this.http.get(tr.url, { params: tr.params, responseType: 'arraybuffer' }).subscribe({ error: () => undefined });
     }
     for (const r of reqs) this.http.get(r.url, { params: r.params }).subscribe({ error: () => undefined });
   }

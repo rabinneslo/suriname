@@ -7,6 +7,7 @@ import { colorScale, formatValue, hourlyValue, matchExpression, periodLabel } fr
 import { Traffic, TrafficRoad, hourShares, CONFLICT_KM } from './vehicles';
 import { TripsResponse, nearOthers, tripPosition } from './trips';
 import { CarsResponse, carState } from './cars';
+import { decodeCars } from './arrow';
 import { BIKE_CLASSES, DEST_KEY_EXPR, DEST_KIND, DEST_KINDS, badge, destKey, vcLabel } from './destinations';
 import { diffStates } from './feature-state';
 
@@ -176,8 +177,8 @@ export class MapView implements OnDestroy {
       const bbox = viewBox(b.getWest(), b.getSouth(), b.getEast(), b.getNorth(), 0.3);
       // through HttpClient, so a day played round and round over the same view comes from ResponseCache
       this.carsReq?.unsubscribe();
-      this.carsReq = this.http.get<CarsResponse>(`/api/runs/${runId}/cars`, { params: { period, day_type: day, bike, bbox, month: this.store.trafficMonth(), weather } })
-        .subscribe({ next: (d) => this.cars.set(d), error: () => this.cars.set(null) });
+      this.carsReq = this.http.get(`/api/runs/${runId}/cars`, { params: { period, day_type: day, bike, bbox, month: this.store.trafficMonth(), weather, format: 'arrow' }, responseType: 'arraybuffer' })
+        .subscribe({ next: (d) => this.cars.set(decodeCars(d)), error: () => this.cars.set(null) });
     });
     // the clicked household: its home and lines to its destinations
     effect(() => {
