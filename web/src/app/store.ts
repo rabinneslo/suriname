@@ -22,7 +22,6 @@ export class Store {
   readonly showHouses = signal(true);
   readonly basemap = signal<'none' | 'satellite' | 'streets'>('none');
   readonly showVehicles = signal(true);
-  /** background: plain map or Esri World Imagery satellite photos */
   /** live numbers from the moving-traffic layer on the map */
   readonly trafficStats = signal<{ perDot: number; cars: number; mopeds: number; walkers: number; passings: number; close: number; speedFree: number; speedMixed: number } | null>(null);
   readonly roads = signal<'off' | 'network' | 'traffic'>('network');
