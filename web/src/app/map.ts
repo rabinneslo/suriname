@@ -84,7 +84,7 @@ export class MapView implements OnDestroy {
         : '#374151') as never);
       this.map.setPaintProperty('roads', 'line-width', (roads === 'traffic'
         ? ['interpolate', ['linear'], ['coalesce', ['get', 'daily_vehicles'], 0], 0, 0.6, 30000, 5]
-        : ['interpolate', ['linear'], ['zoom'], 6, 0.7, 12, ['match', ['get', 'class'], ['residential', 'service', 'track', 'living_street', 'unclassified'], 0.8, 2], 18, ['match', ['get', 'class'], ['residential', 'service', 'track', 'living_street', 'unclassified'], 4, 8]]) as never);
+        : ['interpolate', ['linear'], ['zoom'], 6, 0.7, 12, ['match', ['get', 'class'], ['residential', 'service', 'track', 'living_street', 'unclassified'], 1.2, 2], 16, ['match', ['get', 'class'], ['residential', 'service', 'track', 'living_street', 'unclassified'], 3, 5], 18, ['match', ['get', 'class'], ['residential', 'service', 'track', 'living_street', 'unclassified'], 6, 9]]) as never);
     });
     // background photo or street map; the colour layers turn see-through over it
     effect(() => {
@@ -197,7 +197,7 @@ export class MapView implements OnDestroy {
             { id: 'disputed-line', type: 'line', source: 'disputed', paint: { 'line-color': '#6b7280', 'line-dasharray': [2, 2] } },
             { id: 'resort-line', type: 'line', source: 'resorts', paint: { 'line-color': '#ffffff', 'line-width': 0.6 } },
             { id: 'district-line', type: 'line', source: 'districts', paint: { 'line-color': '#374151', 'line-width': 1.2 } },
-            { id: 'roads', type: 'line', source: 'roads', 'source-layer': 'roads', paint: { 'line-color': '#374151', 'line-width': 1, 'line-opacity': 0.7 } },
+            { id: 'roads', type: 'line', source: 'roads', 'source-layer': 'roads', paint: { 'line-color': '#374151', 'line-width': 1, 'line-opacity': 0.8 } },
             {
               id: 'households', type: 'circle', source: 'households', 'source-layer': 'households', layout: { visibility: 'none' },
               paint: {
