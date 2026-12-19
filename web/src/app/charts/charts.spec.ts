@@ -36,4 +36,21 @@ describe('charts', () => {
     expect(f.nativeElement.querySelectorAll('path.series').length).toBe(2);
     expect(f.nativeElement.querySelector('line.marker')).not.toBeNull();
   });
+
+  it('line chart moves its marker without drawing the lines again', async () => {
+    const f = TestBed.createComponent(LineChart);
+    f.componentRef.setInput('xs', ['0', '1', '2']);
+    f.componentRef.setInput('marker', '0');
+    f.componentRef.setInput('series', [{ name: 'a', color: 'red', points: [{ x: '0', y: 1 }, { x: '1', y: 2 }, { x: '2', y: 3 }] }]);
+    await f.whenStable();
+    const path = f.nativeElement.querySelector('path.series');
+    const x0 = +f.nativeElement.querySelector('line.marker').getAttribute('x1');
+    f.componentRef.setInput('marker', '2');
+    await f.whenStable();
+    expect(f.nativeElement.querySelector('path.series')).toBe(path);   // same element: not redrawn
+    expect(+f.nativeElement.querySelector('line.marker').getAttribute('x1')).toBeGreaterThan(x0);
+    f.componentRef.setInput('marker', 'none');
+    await f.whenStable();
+    expect(f.nativeElement.querySelector('line.marker').getAttribute('display')).toBe('none');
+  });
 });
