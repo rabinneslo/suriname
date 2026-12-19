@@ -152,3 +152,25 @@ def test_shift_share_by_distance():
     import numpy as np
     s = shift_share(np.array([1.0, 4.0, 7.0, 10.0, 30.0]))
     assert list(s) == sorted(s, reverse=True) and s[0] > 0.2 and s[-1] < 0.02
+
+
+def test_every_car_has_a_day_plan(client):
+    if not seeded('households', 'destinations', 'roads'):
+        pytest.skip('database not seeded')
+    from app.db import fetch_one
+    h = fetch_one("SELECT hh_id, ST_X(geom) AS lon, ST_Y(geom) AS lat FROM households WHERE n_car > 0 AND district = 'Para' LIMIT 1")
+    box = f"{h['lon'] - 0.02},{h['lat'] - 0.02},{h['lon'] + 0.02},{h['lat'] + 0.02}"
+    d = client.get(f'/api/runs/{client.run_id}/cars', params={'bbox': box}).json()
+    assert d['shown'] == len(d['cars']) and d['total'] >= 1
+    for c in d['cars']:
+        assert len(c['legs']) % 2 == 0           # every tour goes out and comes back
+        for go, back in zip(c['legs'][::2], c['legs'][1::2]):
+            assert not go['to_home'] and back['to_home'] and go['dest_id'] == back['dest_id']
+            assert go['min'] == sorted(go['min']) and go['min'][-1] <= back['min'][0]   # parked in between
+    # the same plans for the household on its own
+    one = client.get(f"/api/runs/{client.run_id}/households/{h['hh_id']}").json()
+    assert one['household']['hh_id'] == h['hh_id'] and 'shop' in one['destinations']
+    again = [c for c in d['cars'] if c['hh_id'] == h['hh_id']]
+    if again:
+        assert one['cars'] == again
+    assert client.get(f'/api/runs/{client.run_id}/households/999999999').status_code == 404

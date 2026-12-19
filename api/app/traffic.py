@@ -363,6 +363,9 @@ class TrafficModel:
             if version != self._version:
                 self._net, self._version, self._results = None, version, OrderedDict()
 
+    def ready(self) -> bool:
+        return self._net is not None
+
     def net(self) -> Network:
         with self._lock:
             if self._net is None:

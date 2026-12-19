@@ -4,6 +4,7 @@ import { Store } from './store';
 import { colorScale, formatValue, hourlyValue, matchExpression, resortColours } from './metrics';
 import { Traffic, TrafficRoad, hourShares, CONFLICT_KM } from './vehicles';
 import { TripsResponse, nearOthers, tripPosition } from './trips';
+import { CarsResponse, carState } from './cars';
 import { BIKE_CLASSES, DEST_KEY_EXPR, DEST_KIND, DEST_KINDS, badge, destKey, vcLabel } from './destinations';
 
 /** guess: people walking or cycling on the road per car trip (the simulation has no walking trips yet) */
@@ -13,6 +14,8 @@ const SIM_HOURS_PER_SECOND = 1 / 60;
 
 const SURINAME_BOUNDS: [number, number, number, number] = [-58.1, 1.8, -53.9, 6.05];
 const PARAMARIBO: [number, number] = [-55.2, 5.83];
+/** from this zoom every car of the households in view is drawn with its own day plan */
+export const DAY_ZOOM = 13;
 
 /** MapLibre map: resorts coloured by the chosen metric, districts by the hourly metric, roads and households as vector tiles. */
 @Component({
@@ -33,6 +36,8 @@ export class MapView implements OnDestroy {
   private popup?: Popup;
   private readonly traffic = signal<Traffic | null>(null);
   private readonly trips = signal<TripsResponse | null>(null);
+  private readonly cars = signal<CarsResponse | null>(null);
+  private carsAbort?: AbortController;
   private tripsAbort?: AbortController;
   private loadingTraffic = false;
   private frame = 0;
@@ -135,11 +140,43 @@ export class MapView implements OnDestroy {
       t.place(share, carDots ? 3000 : 2000, hour + 1, mix, this.visibleRoads(t), carDots);
       this.simHours = 0;
     });
+    // every car of the households in view with its day plan (zoomed in)
+    effect(() => {
+      const runId = this.store.runId(), period = this.store.period(), day = this.store.dayType(), bike = this.store.bike();
+      this.view();
+      const on = this.ready() && this.store.showVehicles() && this.store.carMode() === 'day' && !!this.map && this.map.getZoom() >= DAY_ZOOM;
+      if (!on || !runId || !this.map) { this.cars.set(null); return; }
+      const b = this.map.getBounds(), mx = (b.getEast() - b.getWest()) * 0.3, my = (b.getNorth() - b.getSouth()) * 0.3;
+      const bbox = [b.getWest() - mx, b.getSouth() - my, b.getEast() + mx, b.getNorth() + my].map((x) => x.toFixed(4)).join(',');
+      this.carsAbort?.abort();
+      const ctl = (this.carsAbort = new AbortController());
+      const q = new URLSearchParams({ period, day_type: day, bike, bbox });
+      fetch(`${window.location.origin}/api/runs/${runId}/cars?${q}`, { signal: ctl.signal })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: CarsResponse | null) => { if (!ctl.signal.aborted) this.cars.set(d); })
+        .catch(() => undefined);
+    });
+    // the clicked household: its home and lines to its destinations
+    effect(() => {
+      const d = this.store.householdDay.hasValue() ? this.store.householdDay.value() : null;
+      const sel = this.store.selectedHh();
+      if (!this.ready() || !this.map) return;
+      const features: GeoJSON.Feature[] = [];
+      if (d && sel === d.household.hh_id) {
+        const home: [number, number] = [d.household.lon, d.household.lat];
+        features.push({ type: 'Feature', properties: { t: 'home' }, geometry: { type: 'Point', coordinates: home } });
+        for (const x of Object.values(d.destinations)) {
+          features.push({ type: 'Feature', properties: { t: 'link' }, geometry: { type: 'LineString', coordinates: [home, [x.lon, x.lat]] } });
+        }
+      }
+      (this.map.getSource('hh-sel') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features });
+    });
     // trips from homes of car owners for this hour, for the part of the map in view
     effect(() => {
-      const on = this.ready() && this.store.showVehicles() && this.store.carMode() === 'homes';
+      const mode = this.store.carMode();
       const runId = this.store.runId(), period = this.store.period(), day = this.store.dayType(), hour = this.store.hour();
       this.view();
+      const on = this.ready() && this.store.showVehicles() && (mode === 'homes' || (mode === 'day' && !!this.map && this.map.getZoom() < DAY_ZOOM));
       if (!on || !runId || !this.map) { this.trips.set(null); return; }
       // homes in view plus a margin, so cars also drive in from just outside the screen
       const b = this.map.getBounds(), mx = (b.getEast() - b.getWest()) / 2, my = (b.getNorth() - b.getSouth()) / 2;
@@ -229,6 +266,7 @@ export class MapView implements OnDestroy {
               attribution: '© OpenStreetMap contributors',
             },
             vehicles: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+            'hh-sel': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
             households: { type: 'vector', tiles: [`${origin}/api/tiles/households/{z}/{x}/{y}.pbf?v=${v}`], minzoom: 5, maxzoom: 15 },
           },
           layers: [
@@ -263,12 +301,17 @@ export class MapView implements OnDestroy {
               paint: {
                 // true size when zoomed in (car ~4.5 m, moped ~2 m, person ~1 m; a house ~10 m), never smaller than a visible dot
                 'circle-radius': ['interpolate', ['linear'], ['zoom'],
-                  6, ['match', ['get', 'k'], 'car', 1.8, 0.9],
-                  16, ['match', ['get', 'k'], 'car', 2.2, 'moped', 1.2, 0.9],
-                  18, ['match', ['get', 'k'], 'car', 3.7, 'moped', 1.7, 1.2],
-                  20, ['match', ['get', 'k'], 'car', 15, 'moped', 7, 4]],
-                'circle-color': ['match', ['get', 'k'], 'car', '#1d4ed8', 'moped', '#ea580c', '#16a34a'],
-                'circle-stroke-color': '#ffffff', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 8, 0, 11, ['match', ['get', 'k'], 'car', 0.6, 0], 15, 0.5],
+                  6, ['match', ['get', 'k'], ['car', 'parked'], 1.8, 0.9],
+                  16, ['match', ['get', 'k'], ['car', 'parked'], 2.2, 'moped', 1.2, 0.9],
+                  18, ['match', ['get', 'k'], ['car', 'parked'], 3.7, 'moped', 1.7, 1.2],
+                  20, ['match', ['get', 'k'], ['car', 'parked'], 15, 'moped', 7, 4]],
+                'circle-color': ['match', ['get', 'k'], 'car', '#1d4ed8', 'parked', '#475569', 'moped', '#ea580c', '#16a34a'],
+                // the clicked household's cars get a yellow ring
+                'circle-stroke-color': ['case', ['==', ['get', 's'], 1], '#facc15', '#ffffff'],
+                'circle-stroke-width': ['interpolate', ['linear'], ['zoom'],
+                  8, ['case', ['==', ['get', 's'], 1], 3, 0],
+                  11, ['case', ['==', ['get', 's'], 1], 3, ['match', ['get', 'k'], ['car', 'parked'], 0.6, 0]],
+                  15, ['case', ['==', ['get', 's'], 1], 3, 0.5]],
               },
             },
             {
@@ -304,6 +347,8 @@ export class MapView implements OnDestroy {
                 'symbol-sort-key': ['match', DEST_KEY_EXPR, ...DEST_KINDS.flatMap((k) => [k.key, k.rank]), 9] as never,
               },
             },
+            { id: 'hh-links', type: 'line', source: 'hh-sel', filter: ['==', ['get', 't'], 'link'], paint: { 'line-color': '#a16207', 'line-width': 2, 'line-dasharray': [2, 1.5] } },
+            { id: 'hh-home', type: 'circle', source: 'hh-sel', filter: ['==', ['get', 't'], 'home'], paint: { 'circle-radius': 9, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#facc15', 'circle-stroke-width': 3 } },
             { id: 'resort-selected', type: 'line', source: 'resorts', filter: ['==', ['get', 'area_id'], ''], paint: { 'line-color': '#111827', 'line-width': 2.5 } },
           ],
         },
@@ -324,6 +369,8 @@ export class MapView implements OnDestroy {
     map.on('mousemove', 'destinations', (e) => this.hoverDestination(e));
     map.on('mouseleave', 'destinations', () => { this.popup?.remove(); map.getCanvas().style.cursor = ''; });
     map.on('mousemove', 'roads', (e) => this.hoverRoad(e));
+    map.on('mouseenter', 'vehicles', () => { map.getCanvas().style.cursor = 'pointer'; });
+    map.on('mouseleave', 'vehicles', () => { map.getCanvas().style.cursor = ''; });
     map.on('mouseleave', 'roads', () => { if (this.store.roads() === 'jams') this.popup?.remove(); });
     map.on('load', () => {
       this.ready.set(true);
@@ -335,6 +382,14 @@ export class MapView implements OnDestroy {
     map.on('mouseleave', 'resort-fill', () => this.popup?.remove());
     map.on('mouseleave', 'district-fill', () => this.popup?.remove());
     map.on('click', (e) => {
+      // a car or a house: show that household and its day
+      const box: [[number, number], [number, number]] = [[e.point.x - 4, e.point.y - 4], [e.point.x + 4, e.point.y + 4]];
+      const hit = map.queryRenderedFeatures(box, { layers: ['vehicles', 'houses'].filter((id) => map.getLayoutProperty(id, 'visibility') !== 'none') })
+        .find((x) => x.properties?.['h'] !== undefined || x.properties?.['hh_id'] !== undefined);
+      if (hit) {
+        this.store.selectedHh.set(Number(hit.properties['h'] ?? hit.properties['hh_id']));
+        return;
+      }
       const f = map.queryRenderedFeatures(e.point, { layers: ['resort-fill', 'land'] })[0];
       this.store.selectedArea.set((f?.properties?.['area_id'] as string) || 'Suriname');
     });
@@ -452,10 +507,31 @@ export class MapView implements OnDestroy {
     const pos = t.positions(this.simHours, along);
     const features: GeoJSON.Feature<GeoJSON.Point>[] = [];
     let close = 0;
-    const trips = this.store.carMode() === 'homes' ? this.trips() : null;
-    if (trips) {
+    const plans = this.store.carMode() === 'day' ? this.cars() : null;
+    const trips = !plans && this.store.carMode() !== 'roads' ? this.trips() : null;
+    const minute = ((this.simHours * 60) % 60 + 60) % 60;
+    let day: { driving: number; parked: number; shown: number; total: number } | undefined;
+    if (plans) {
+      // every car with its own day: driving, parked at its destination, or home (not drawn; the house has a blue ring)
+      const now = this.store.hour() * 60 + minute;
+      const sel = this.store.selectedHh();
+      const driving: [number, number][] = [], drivingHh: number[] = [];
+      let parked = 0;
+      for (const c of plans.cars) {
+        const st = carState(c, now);
+        if (st.state === 'home') continue;
+        if (st.state === 'parked') {
+          parked++;
+          features.push({ type: 'Feature', properties: { k: 'parked', c: 0, h: c.hh_id, s: c.hh_id === sel ? 1 : 0 }, geometry: { type: 'Point', coordinates: st.pos } });
+        } else { driving.push(st.pos); drivingHh.push(c.hh_id); }
+      }
+      const hit = new Set(nearOthers(driving, pos, CONFLICT_KM));
+      close = hit.size;
+      pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: t.vehicles[i].kind, c: 0 }, geometry: { type: 'Point', coordinates: p } }));
+      driving.forEach((p, i) => features.push({ type: 'Feature', properties: { k: 'car', c: hit.has(i) ? 1 : 0, h: drivingHh[i], s: drivingHh[i] === sel ? 1 : 0 }, geometry: { type: 'Point', coordinates: p } }));
+      day = { driving: driving.length, parked, shown: plans.shown, total: plans.total };
+    } else if (trips) {
       // cars come from homes; mopeds and people are the flow dots
-      const minute = ((this.simHours * 60) % 60 + 60) % 60;
       const cars = trips.trips.map((tr) => tripPosition(tr, minute)).filter((p): p is [number, number] => p !== null);
       const hit = new Set(nearOthers(cars, pos, CONFLICT_KM));
       close = hit.size;
@@ -471,6 +547,7 @@ export class MapView implements OnDestroy {
       perDot: t.perDot, cars: Math.round(t.onRoad.car), mopeds: Math.round(t.onRoad.moped), walkers: Math.round(t.onRoad.walk),
       passings: Math.round(t.passingsPerHour), close, speedFree: t.carSpeedFree, speedMixed: t.carSpeedMixed,
       tripsHour: trips?.total_trips, tripPerDot: trips?.per_dot, tripCars: trips ? features.filter((f) => f.properties?.['k'] === 'car').length : undefined,
+      day,
     });
   }
 

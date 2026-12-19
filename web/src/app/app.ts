@@ -10,6 +10,7 @@ import { LineChart, Series } from './charts/line-chart';
 import { AREA_METRICS, HOURLY_METRICS, SCENARIO_COLOR, SCENARIO_LABEL, formatValue, hourlyValue, periodLabel, sumHourly } from './metrics';
 import { Run, Scenario } from './models';
 import { BIKE_LEVELS, DEST_KINDS, TrafficHour } from './destinations';
+import { CarPlan, dayLines } from './cars';
 
 @Component({
   selector: 'app-root',
@@ -32,6 +33,9 @@ export class App {
   protected readonly Math = Math;
   protected readonly destKinds = DEST_KINDS;
   protected readonly bikeLevels = BIKE_LEVELS;
+  protected readonly purposeOrder = ['work', 'school', 'shop', 'health', 'gov'];
+  protected readonly purposeLabel: Record<string, string> = { work: 'Work', school: 'School', shop: 'Shop', health: 'Clinic', gov: 'Government' };
+  protected carLines(c: CarPlan): string[] { return dayLines(c); }
   protected readonly String = String;
 
   // new-run form

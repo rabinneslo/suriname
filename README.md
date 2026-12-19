@@ -31,6 +31,9 @@ web (nginx) ──► api (FastAPI) ──► db (PostgreSQL 17 + PostGIS)
   `&bike=main|all` is the cycle-path scenario (`api/app/bikes.py`): by trip length and how much of the route gets a
   separated path, some car and moped trips switch to a bike; the rest is routed again, and the new cyclists' health
   gain (WHO HEAT), fuel and CO2 saved are reported.
+  `/api/runs/{id}/cars?bbox=…` gives every car of the households in view a day plan (`api/app/cars.py`: home-based
+  tours from the same hourly trips, parked at the destination in between); `/api/runs/{id}/households/{hh_id}` is one
+  household with its destinations and its cars' day. Zoomed in, the map draws every car one to one.
 * **web**: map coloured by resort (per year) or district (per hour), year bar and hour bar with play, trend per scenario,
   day profile, income histogram, sectors, resort ranking, and a form to start new runs. Roads coloured by how busy they
   are each hour, a list of the worst jams, and schools, hospitals, government, offices, shops, ports and mines as icons

@@ -59,7 +59,8 @@
       @if (store.showVehicles()) {
         <label>Cars start
           <select data-testid="car-mode" (change)="store.carMode.set($any(value($event)))">
-            <option value="homes" [selected]="store.carMode() === 'homes'">At homes of households with a car</option>
+            <option value="day" [selected]="store.carMode() === 'day'">Every car, all day (zoom in; click one)</option>
+            <option value="homes" [selected]="store.carMode() === 'homes'">At homes of households with a car (sample)</option>
             <option value="roads" [selected]="store.carMode() === 'roads'">Spread over the roads (traffic volumes)</option>
           </select>
         </label>
@@ -127,8 +128,11 @@
       <b>{{ store.metric().label }}</b>
       @if (store.showVehicles() && store.trafficStats(); as t) {
         <span class="traffic" data-testid="traffic-stats">
-          @if (t.tripsHour !== undefined) {
-            <i class="dot car"></i><span data-testid="trips-hour">{{ t.tripsHour.toLocaleString('en-US') }}</span> car trips from homes nearby this hour (1 car ≈ {{ t.tripPerDot | number: '1.0-0' }})
+          @if (t.day; as d) {
+            <i class="dot car"></i><span data-testid="cars-driving">{{ d.driving | number }}</span> cars driving <i class="dot parked"></i>{{ d.parked | number }} parked at work, school or shops
+            · every car one to one{{ d.shown < d.total ? ' (' + (d.shown | number) + ' of ' + (d.total | number) + ' cars in view; zoom in for all)' : '' }} · click a car or house
+          } @else if (t.tripsHour !== undefined) {
+            <i class="dot car"></i><span data-testid="trips-hour">{{ t.tripsHour.toLocaleString('en-US') }}</span> car trips from homes nearby this hour (1 car ≈ {{ t.tripPerDot | number: '1.0-0' }}){{ store.carMode() === 'day' ? ' · zoom in to see every car' : '' }}
           } @else {
             <i class="dot car"></i>{{ t.cars.toLocaleString('en-US') }} cars
           }
@@ -149,6 +153,37 @@
   </section>
 
   <aside class="panel" aria-label="Details">
+    @if (store.selectedHh() !== null) {
+      <section class="hh" data-testid="household">
+        <div class="area-head">
+          <h2>Household #{{ store.selectedHh() }}</h2>
+          <button type="button" (click)="store.selectedHh.set(null)">Close</button>
+        </div>
+        @if (store.householdDay.hasValue() && store.householdDay.value(); as d) {
+          <p class="sub">{{ d.household.area_id.replace('/', ' · ') }}</p>
+          <dl class="stats">
+            <dt>People</dt><dd>{{ d.household.hh_size }}</dd>
+            <dt>Income per person</dt><dd>{{ d.household.inc_pc | number: '1.0-0' }} SRD / month{{ d.household.poor ? ' (poor)' : '' }}</dd>
+            <dt>Main earner works in</dt><dd>{{ d.household.sector_label }}</dd>
+            <dt>Cars · moped</dt><dd>{{ d.household.n_car }} · {{ d.household.has_moped ? 'yes' : 'no' }}</dd>
+          </dl>
+          <h3>Where they go</h3>
+          <ul class="dests">
+            @for (p of purposeOrder; track p) {
+              @if (d.destinations[p]; as x) { <li><b>{{ purposeLabel[p] }}</b> {{ x.name || x.kind }} <small>{{ x.km }} km</small></li> }
+            }
+          </ul>
+          <h3>Their {{ store.dayType() === 'sunday' ? 'Sunday' : 'weekday' }}{{ d.cars.length ? '' : ': no car' }}</h3>
+          @for (c of d.cars; track c.car) {
+            <p class="car-day"><b>Car {{ c.car }}</b>
+              @for (l of carLines(c); track $index) { <br />{{ l }} }
+            </p>
+          }
+        } @else {
+          <p class="sub">Loading…</p>
+        }
+      </section>
+    }
     <div class="area-head">
       <h2 data-testid="area-title">{{ areaTitle() }}</h2>
       @if (store.selectedArea() !== 'Suriname') { <button type="button" (click)="store.selectedArea.set('Suriname')">Whole country</button> }

@@ -9,6 +9,8 @@ from pydantic import BaseModel, Field
 from .db import pool, fetch_all, fetch_one
 from .events import broadcaster
 from . import trips as trip_planner
+from . import cars as car_plans
+import numpy as np
 from .traffic import model as traffic_model
 from .bikes import LABELS as BIKE_LABELS
 from .validation import SCENARIOS, HOURS, DAY_TYPES, valid_period, valid_years
@@ -240,6 +242,66 @@ def trips(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', hour
             raise HTTPException(422, 'bbox must be west,south,east,north')
     res = traffic_result(run_id, period, day_type, bike)
     return trip_planner.plan(traffic_model.net(), res, hour, limit=limit, bbox=box)
+
+
+def parse_bbox(bbox: str | None):
+    if not bbox:
+        return None
+    try:
+        box = tuple(float(x) for x in bbox.split(','))
+        assert len(box) == 4 and box[0] < box[2] and box[1] < box[3]
+        return box
+    except (ValueError, AssertionError):
+        raise HTTPException(422, 'bbox must be west,south,east,north')
+
+
+@app.get('/api/runs/{run_id}/cars')
+def cars(run_id: int, bbox: str, period: str = 'Baseline', day_type: str = 'weekday', bike: str = 'none',
+         limit: int = Query(1500, ge=1, le=5000)):
+    """Every car of the households in the box, with its day plan: legs from home to a destination and back
+    (coordinates with clock times in minutes since midnight); between the legs the car is parked at the destination.
+    Above `limit` cars an even spread of the households is returned (`shown` of `total`)."""
+    check_day(period, day_type)
+    box = parse_bbox(bbox)
+    res = traffic_result(run_id, period, day_type, bike)
+    net = traffic_model.net()
+    rows = car_plans.in_box(net, box)
+    total = int(net.hh_car[rows].sum())
+    if total > limit:   # an even spread over the box, the same households every time
+        keep = max(1, round(len(rows) * limit / total))
+        rows = rows[np.linspace(0, len(rows) - 1, keep).round().astype(int)]
+    out = car_plans.plans(net, res, rows)
+    return {'cars': out, 'total': total, 'shown': len(out)}
+
+
+@app.get('/api/runs/{run_id}/households/{hh_id}')
+def household(run_id: int, hh_id: int, period: str = 'Baseline', day_type: str = 'weekday', bike: str = 'none'):
+    """One household: who it is, where it goes (its fixed destinations) and the day of each of its cars."""
+    check_day(period, day_type)
+    row = fetch_one("""SELECT hh_id, area_id, district, hh_size, inc_pc, poor, sector, kwh, n_car, has_moped,
+                              ST_X(geom) AS lon, ST_Y(geom) AS lat FROM households WHERE hh_id = %s""", (hh_id,))
+    if not row:
+        raise HTTPException(404, 'household not found')
+    row['sector_label'] = car_plans.SECTORS[row['sector']] if 0 <= row['sector'] < len(car_plans.SECTORS) else ''
+    net = traffic_model.net() if traffic_model.ready() else None
+    dests, plans = {}, []
+    res = None
+    try:
+        res = traffic_result(run_id, period, day_type, bike)
+        net = traffic_model.net()
+    except HTTPException:
+        pass
+    if net is not None:
+        i = int(np.searchsorted(net.hh_id, hh_id))
+        if i < len(net.hh_id) and net.hh_id[i] == hh_id:
+            for p, d in net.hh_dest.items():
+                if d[i] >= 0:
+                    dests[p] = {'kind': str(net.dest_kind[d[i]]), 'name': net.dest_name[d[i]], 'id': int(net.dest_id[d[i]]),
+                                'lon': float(net.dest_xy[d[i], 0]), 'lat': float(net.dest_xy[d[i], 1]),
+                                'km': round(car_plans.km_between(net.hh_xy[i], net.dest_xy[d[i]]), 1)}
+            if res is not None:
+                plans = car_plans.plans(net, res, np.array([i]))
+    return {'household': row, 'destinations': dests, 'cars': plans}
 
 
 # ------------------------------------------------------------------ vector tiles (Mapbox Vector Tile, straight from PostGIS)

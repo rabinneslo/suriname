@@ -62,3 +62,8 @@ h3 { font-size: 13px; margin: 14px 0 4px; }
 .bike { border-top: 1px solid #e5e7eb; margin-top: 8px; padding-top: 4px; font-size: 12px; }
 .bike h3 { color: #15803d; }
 .bike dd small { color: #6b7280; }
+.legend i.dot.parked { background: #475569; }
+.hh { border-bottom: 1px solid #e5e7eb; margin-bottom: 8px; padding-bottom: 6px; }
+.hh .dests { margin: 0; padding-left: 16px; font-size: 12px; }
+.hh .dests small, .hh .car-day { color: #4b5563; }
+.hh .car-day { font-size: 12px; margin: 4px 0; }

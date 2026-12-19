@@ -5,6 +5,7 @@ import { AreaRow, DayType, HourlyRow, IncomeBin, Run, Scenario, SectorRow, SimEv
 import { EventsService } from './events.service';
 import { metricByKey, sortPeriods } from './metrics';
 import { BikeLevel, DEST_KINDS, TrafficSummary } from './destinations';
+import { HouseholdDay } from './cars';
 
 /** All app state as signals. Data follows the selection automatically (httpResource re-fetches when inputs change). */
 @Injectable({ providedIn: 'root' })
@@ -24,9 +25,11 @@ export class Store {
   readonly basemap = signal<'none' | 'satellite' | 'streets'>('none');
   readonly showVehicles = signal(true);
   /** cars: trips that start at homes of car-owning households, or spread over the roads by the traffic model's volumes */
-  readonly carMode = signal<'homes' | 'roads'>('homes');
+  readonly carMode = signal<'day' | 'homes' | 'roads'>('day');
+  /** household clicked on the map (its house or one of its cars) */
+  readonly selectedHh = signal<number | null>(null);
   /** live numbers from the moving-traffic layer on the map */
-  readonly trafficStats = signal<{ perDot: number; cars: number; mopeds: number; walkers: number; passings: number; close: number; speedFree: number; speedMixed: number; tripsHour?: number; tripPerDot?: number; tripCars?: number } | null>(null);
+  readonly trafficStats = signal<{ perDot: number; cars: number; mopeds: number; walkers: number; passings: number; close: number; speedFree: number; speedMixed: number; tripsHour?: number; tripPerDot?: number; tripCars?: number; day?: { driving: number; parked: number; shown: number; total: number } } | null>(null);
   readonly roads = signal<'off' | 'network' | 'traffic' | 'jams'>('jams');
   /** schools, hospitals, offices, ... as icons on the map, and which kinds */
   readonly showDestinations = signal(true);
@@ -83,6 +86,12 @@ export class Store {
     source: () => (this.traffic.hasValue() ? this.traffic.value() : null),
     computation: (v, prev) => v ?? (this.hasHourly() ? prev?.value ?? null : null),
   });
+  readonly householdDay = httpResource<HouseholdDay | null>(
+    () => (this.selectedHh() !== null && this.runId()
+      ? { url: `/api/runs/${this.runId()}/households/${this.selectedHh()}`, params: { period: this.period(), day_type: this.dayType(), bike: this.bike() } }
+      : undefined),
+    { defaultValue: null },
+  );
   readonly activeRuns = computed(() => this.runs.value().filter((r) => r.status === 'running' || r.status === 'queued'));
 
   /** district of the selected area ('' for the whole country) */
