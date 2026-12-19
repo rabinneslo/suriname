@@ -9,6 +9,7 @@ import { TripsResponse, nearOthers, tripPosition } from './trips';
 import { CarsResponse, carState } from './cars';
 import { decodeCars } from './arrow';
 import { Fleet, FleetState, Homes, decodeFleet, decodeHomes, fleetAt } from './gpu-layer';
+import { Buildings, buildingClasses, decodeBuildings, incomeColor } from './map3d';
 import { BIKE_CLASSES, DEST_KEY_EXPR, DEST_KIND, DEST_KINDS, badge, destKey, vcLabel } from './destinations';
 import { diffStates } from './feature-state';
 
@@ -55,7 +56,9 @@ export class MapView implements OnDestroy {
   private readonly cars = signal<CarsResponse | null>(null);
   // every home and every car on the graphics card (deck.gl)
   private deck?: { setProps(p: object): void };
-  private deckLayers?: { Scatterplot: new (p: object) => unknown };
+  private deckLayers?: { Scatterplot: new (p: object) => unknown; Column: new (p: object) => unknown; Hexagon: new (p: object) => unknown };
+  private readonly buildings = signal<Buildings | null>(null);
+  private buildingCls?: ReturnType<typeof buildingClasses>;
   private readonly homes = signal<Homes | null>(null);
   private readonly fleet = signal<Fleet | null>(null);
   private fleetState?: FleetState;
@@ -180,6 +183,24 @@ export class MapView implements OnDestroy {
       if (!this.ready() || !this.store.gpu() || this.homes()) return;
       this.http.get('/api/geo/households.arrow', { responseType: 'arraybuffer' })
         .subscribe({ next: (b) => this.homes.set(decodeHomes(b)), error: () => undefined });
+    });
+    // the GPU layers also when the moving traffic is off (the frame loop then does not run)
+    effect(() => {
+      this.store.view3d(); this.homes(); this.buildings(); this.view();
+      if (this.ready() && !this.frame) this.drawGpu(this.store.hour() * 60);
+    });
+    // 3D: tilt and turn the map; buildings come once when 3D is first switched on
+    effect(() => {
+      const on = this.store.view3d();
+      if (!this.ready() || !this.map) return;
+      this.map.easeTo({ pitch: on ? 55 : 0, bearing: on ? -20 : 0, duration: 800 });
+      if (on) { this.map.dragRotate.enable(); this.map.touchZoomRotate.enableRotation(); }
+      else { this.map.dragRotate.disable(); this.map.touchZoomRotate.disableRotation(); }
+      if (on && !this.buildings()) {
+        this.http.get('/api/geo/buildings.arrow', { responseType: 'arraybuffer' })
+          .subscribe({ next: (b) => this.buildings.set(decodeBuildings(b)), error: () => undefined });
+      }
+      if (on && !this.store.gpu()) this.store.gpu.set(true);
     });
     effect(() => {
       const on = this.ready() && this.store.gpu() && this.store.showVehicles() && this.store.hasHourly();
@@ -644,15 +665,42 @@ export class MapView implements OnDestroy {
   /** deck.gl over the map (its own canvas on top), loaded only when the map is up */
   private async initDeck(map: MlMap): Promise<void> {
     try {
-      const [{ MapboxOverlay }, { ScatterplotLayer }] = await Promise.all([import('@deck.gl/mapbox'), import('@deck.gl/layers')]);
+      const [{ MapboxOverlay }, { ScatterplotLayer, ColumnLayer }, { HexagonLayer }] = await Promise.all(
+        [import('@deck.gl/mapbox'), import('@deck.gl/layers'), import('@deck.gl/aggregation-layers')]);
       const overlay = new MapboxOverlay({ interleaved: false, layers: [] });
       map.addControl(overlay as never);
       this.deck = overlay;
-      this.deckLayers = { Scatterplot: ScatterplotLayer as never };
+      this.deckLayers = { Scatterplot: ScatterplotLayer as never, Column: ColumnLayer as never, Hexagon: HexagonLayer as never };
     } catch {
       this.store.gpu.set(false);   // no WebGL2: the map's own sampled layers
     }
   }
+
+  /** 3D: hexagon columns of households (zoomed out) and raised buildings (zoomed in) */
+  private layers3d(zoom: number): unknown[] {
+    const L = this.deckLayers!, homes = this.homes(), b = this.buildings(), out: unknown[] = [];
+    if (homes && zoom < 14) {
+      const idx = this.hexIdx ??= Array.from({ length: homes.n }, (_, i) => i);
+      out.push(new L.Hexagon({
+        id: 'hex-households', data: idx, extruded: true, radius: zoom < 9 ? 1500 : zoom < 11 ? 600 : 250, elevationScale: zoom < 9 ? 12 : 4,
+        getPosition: (i: number) => [homes.lon[i], homes.lat[i]],
+        getColorWeight: (i: number) => homes.inc?.[i] ?? 0, colorAggregation: 'MEAN',
+        colorScaleType: 'quantize', colorDomain: [0, 25000],
+        colorRange: [incomeColor(1000), incomeColor(4000), incomeColor(8000), incomeColor(15000), incomeColor(30000)].map((c) => c.slice(0, 3)),
+        opacity: zoom < 11 ? 0.85 : 0.5, coverage: 0.9, pickable: false,
+        updateTriggers: { getPosition: homes.n },
+      }));
+    }
+    if (b && zoom >= 11) {
+      const cls = this.buildingCls ??= buildingClasses(b);
+      cls.forEach((c, k) => out.push(new L.Column({
+        id: `buildings-${k}`, data: { length: c.n, attributes: { getPosition: { value: c.pos, size: 2 }, getElevation: { value: c.elev, size: 1 }, getFillColor: { value: c.color, size: 4, normalized: true } } },
+        diskResolution: 4, angle: 45, radius: c.radius, extruded: true, elevationScale: 1, material: { ambient: 0.5, diffuse: 0.6, shininess: 8 },
+      })));
+    }
+    return out;
+  }
+  private hexIdx?: number[];
 
   /** homes (until houses take over at zoom 13) and every car, at this minute of the day */
   private drawGpu(minuteOfDay: number): FleetState | null {
@@ -672,6 +720,7 @@ export class MapView implements OnDestroy {
         updateTriggers: { getPosition: homes.n },
       }));
     }
+    if (this.store.view3d()) layers.unshift(...this.layers3d(zoom));
     let st: FleetState | null = null;
     // zoomed in with every car on its real route (day plans), deck.gl leaves the cars to that layer
     const detailed = this.store.carMode() === 'day' && zoom >= DAY_ZOOM && this.cars();

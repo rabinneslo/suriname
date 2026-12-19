@@ -118,6 +118,15 @@ def load_destinations(cur) -> None:
             cp.write_row((p['kind'], p.get('sub'), p.get('name') or None, p['m2'], p.get('osm') or None, f'SRID=4326;POINT({lon} {lat})'))
 
 
+def load_buildings(cur) -> None:
+    """OSM building centres and footprints, for the 3D map"""
+    cur.execute('TRUNCATE buildings')
+    b = pl.read_csv(config.POPULATION_CODE / 'osm_buildings_sur.csv')
+    with cur.copy('COPY buildings (lon, lat, area_m2, kind) FROM STDIN') as cp:
+        for r in b.select('lon', 'lat', 'area_m2', 'building').iter_rows():
+            cp.write_row(r)
+
+
 def queue_default_runs(cur) -> None:
     cur.execute('SELECT count(*) FROM runs')
     if cur.fetchone()[0]:
@@ -151,6 +160,10 @@ def seed(force: bool = False) -> None:
         if not cur.fetchone()[0]:
             load_destinations(cur)
             log('loaded trip destinations (schools, shops, offices, ...)')
+        cur.execute('SELECT count(*) FROM buildings')
+        if not cur.fetchone()[0]:
+            load_buildings(cur)
+            log('loaded buildings for the 3D map')
         conn.commit()
         cur.execute("SELECT value FROM app_meta WHERE key = 'seeded'")
         if cur.fetchone() and not force:

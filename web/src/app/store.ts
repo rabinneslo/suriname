@@ -68,6 +68,8 @@ export class Store {
   readonly showVehicles = signal(true);
   /** every home and every car at once on the graphics card (deck.gl), also zoomed out */
   readonly gpu = signal(true);
+  /** 3D: a tilted map with buildings raised and the households as hexagon columns (height: households, colour: income) */
+  readonly view3d = signal(false);
   /** cars: trips that start at homes of car-owning households, or spread over the roads by the traffic model's volumes */
   readonly carMode = signal<'day' | 'homes' | 'roads'>('day');
   /** household clicked on the map (its house or one of its cars) */
