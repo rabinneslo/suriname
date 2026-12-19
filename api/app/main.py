@@ -234,12 +234,29 @@ def geo_disputed():
 
 
 @app.get('/api/geo/traffic')
-def geo_traffic():
-    """All roads with modelled vehicles (and mopeds) per day, for the moving-traffic layer."""
-    return feature_collection("""SELECT 'Feature' AS type,
-        json_build_object('id', id, 'class', class, 'daily_vehicles', round(daily_vehicles), 'daily_mopeds', round(coalesce(daily_mopeds, 0)), 'congestion', congestion) AS properties,
-        ST_AsGeoJSON(ST_SimplifyPreserveTopology(geom, 0.0001), 5)::json AS geometry
-        FROM roads WHERE daily_vehicles > 0""")
+def geo_traffic(run_id: int | None = None, period: str = 'Baseline', day_type: str = 'weekday', month: int = MONTH):
+    """All roads with vehicles (and mopeds) per day, for the moving-traffic layer. With run_id: from the household
+    traffic model of that run, year and day (the same trips as the jams); without: the first traffic model's volumes."""
+    if run_id is None:
+        return feature_collection("""SELECT 'Feature' AS type,
+            json_build_object('id', id, 'class', class, 'daily_vehicles', round(daily_vehicles), 'daily_mopeds', round(coalesce(daily_mopeds, 0)), 'congestion', congestion) AS properties,
+            ST_AsGeoJSON(ST_SimplifyPreserveTopology(geom, 0.0001), 5)::json AS geometry
+            FROM roads WHERE daily_vehicles > 0""")
+    check_day(period, day_type)
+    day = traffic_model.daily(traffic_result(run_id, period, day_type, 'none', month))
+    rows = fetch_all("""SELECT id, class, daily_vehicles, daily_mopeds, ST_AsGeoJSON(ST_SimplifyPreserveTopology(geom, 0.0001), 5) AS g FROM roads""")
+    feats = []
+    for r in rows:
+        veh, vc = day.get(r['id'], (0.0, 0.0))
+        if veh < 1:
+            continue
+        # moped share of the road from the first model (it knew which roads mopeds favour), 15% where it had none
+        mop_share = (r['daily_mopeds'] or 0) / r['daily_vehicles'] if r['daily_vehicles'] else 0.15
+        feats.append({'type': 'Feature', 'properties': {
+            'id': r['id'], 'class': r['class'], 'daily_vehicles': round(veh), 'daily_mopeds': round(veh * mop_share),
+            'congestion': 'free' if vc < 0.6 else 'near capacity' if vc < 0.85 else 'busy' if vc < 1 else 'over capacity'},
+            'geometry': json.loads(r['g'])})
+    return Response(json.dumps({'type': 'FeatureCollection', 'features': feats}), media_type='application/geo+json')
 
 
 @app.get('/api/geo/destinations')

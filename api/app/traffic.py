@@ -403,7 +403,8 @@ class TrafficModel:
         both_vc = np.maximum(vc, vc[rev]); both_flow = flow + flow[rev]
         first = np.arange(len(vc)) < rev     # each segment once
         sel = np.flatnonzero(first & (both_flow >= 1))
-        roads = [[int(net.road_id[e]), round(float(both_vc[e]), 2), int(round(both_flow[e]))] for e in sel]
+        day = self.daily(res)
+        roads = [[int(net.road_id[e]), round(float(both_vc[e]), 2), int(round(both_flow[e])), int(round(day.get(int(net.road_id[e]), (0, 0))[0]))] for e in sel]
         hours = []
         for h in range(24):
             v = np.maximum(res.vc[h], res.vc[h][rev])
@@ -431,6 +432,17 @@ class TrafficModel:
                  for i in np.flatnonzero((people >= 1) | (res.arrivals >= 1)) if net.dest_id[i] > 0]
         return {'hour': hour, 'roads': roads, 'hours': hours, 'top': top, 'destinations': dests,
                 'jam_km': hours[hour]['jam_km'], 'busy_km': hours[hour]['busy_km'], 'delay_hours': hours[hour]['delay_hours']}
+
+    def daily(self, res: TrafficResult) -> dict[int, tuple[float, float]]:
+        """per road: vehicles a day both ways (car equivalents) and the highest v/c of the day"""
+        if getattr(res, '_daily', None) is None:
+            net = self.net()
+            day = res.flow.sum(axis=0)
+            both = day + day[net.reverse]
+            vc = np.maximum(res.vc, res.vc[:, net.reverse]).max(axis=0)
+            first = np.flatnonzero(np.arange(len(day)) < net.reverse)
+            res._daily = {int(net.road_id[e]): (float(both[e]), float(vc[e])) for e in first}
+        return res._daily
 
     def people(self, res: TrafficResult, hour: int) -> np.ndarray:
         """people at each destination this hour: the district's workers, pupils and people out, shared over its

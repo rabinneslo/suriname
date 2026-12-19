@@ -92,13 +92,13 @@ export class MapView implements OnDestroy {
       this.map.setLayoutProperty('resort-fill', 'visibility', dots || hourly ? 'none' : 'visible');
       this.map.setLayoutProperty('roads', 'visibility', roads === 'off' ? 'none' : 'visible');
       this.map.setPaintProperty('roads', 'line-color', (roads === 'traffic'
-        ? ['interpolate', ['linear'], ['coalesce', ['get', 'daily_vehicles'], 0], 0, '#fde68a', 5000, '#f59e0b', 15000, '#dc2626', 30000, '#7f1d1d']
+        ? ['interpolate', ['linear'], ['coalesce', ['feature-state', 'day'], 0], 0, '#fde68a', 5000, '#f59e0b', 15000, '#dc2626', 30000, '#7f1d1d']
         : roads === 'jams'
           // v/c this hour from the traffic model: grey = no modelled traffic, green free, yellow, orange busy, red jam
           ? ['step', ['coalesce', ['feature-state', 'vc'], -1], '#9ca3af', 0, '#4ade80', 0.5, '#facc15', 0.8, '#f97316', 1, '#dc2626', 1.5, '#7f1d1d']
           : '#374151') as never);
       this.map.setPaintProperty('roads', 'line-width', (roads === 'traffic'
-        ? ['interpolate', ['linear'], ['coalesce', ['get', 'daily_vehicles'], 0], 0, 0.6, 30000, 5]
+        ? ['interpolate', ['linear'], ['coalesce', ['feature-state', 'day'], 0], 0, 0.6, 30000, 5]
         : roads === 'jams'
           ? ['interpolate', ['linear'], ['zoom'],
               8, ['step', ['coalesce', ['feature-state', 'vc'], -1], 0.5, 0.8, 1.5, 1, 2.5],
@@ -127,6 +127,8 @@ export class MapView implements OnDestroy {
       if (!this.ready() || !this.map) return;
       this.map.setLayoutProperty('houses', 'visibility', houses ? 'visible' : 'none');
       for (const id of ['vehicles', 'encounters']) this.map.setLayoutProperty(id, 'visibility', vehicles ? 'visible' : 'none');
+      // the volumes follow the run, year, day type and month
+      this.store.runId(); this.store.period(); this.store.dayType(); this.store.trafficMonth(); this.store.hasHourly();
       if (vehicles) void this.startTraffic(); else this.stopTraffic();
     });
     // re-place road users when the hour, day type or year changes
@@ -210,7 +212,7 @@ export class MapView implements OnDestroy {
       map.removeFeatureState({ source: 'destinations' });
       this.destPeople.clear();
       if (!t) return;
-      for (const [id, vc, veh] of t.roads) map.setFeatureState({ source: 'roads', sourceLayer: 'roads', id }, { vc, veh });
+      for (const [id, vc, veh, day] of t.roads) map.setFeatureState({ source: 'roads', sourceLayer: 'roads', id }, { vc, veh, day });
       for (const [id, people, arrive] of t.destinations) {
         map.setFeatureState({ source: 'destinations', id }, { people });
         this.destPeople.set(id, [people, arrive]);
@@ -488,11 +490,20 @@ export class MapView implements OnDestroy {
     this.map.fitBounds([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], { padding: 60, maxZoom: 13 });
   }
 
+  /** run, year, day and month the moving-traffic volumes belong to */
+  private trafficKey = '';
+
   private async startTraffic(): Promise<void> {
-    if (!this.traffic() && !this.loadingTraffic) {
+    // volumes from the household traffic model of the chosen run and time (the same trips as the jams)
+    const runId = this.store.runId();
+    const q = runId && this.store.hasHourly()
+      ? new URLSearchParams({ run_id: String(runId), period: this.store.period(), day_type: this.store.dayType(), month: String(this.store.trafficMonth()) }).toString()
+      : '';
+    if ((q !== this.trafficKey || !this.traffic()) && !this.loadingTraffic) {
       this.loadingTraffic = true;
       try {
-        const fc = await (await fetch(`${window.location.origin}/api/geo/traffic?v=${Date.now()}`)).json();
+        const fc = await (await fetch(`${window.location.origin}/api/geo/traffic?${q || `v=${Date.now()}`}`)).json();
+        this.trafficKey = q;
         const roads: TrafficRoad[] = fc.features
           .filter((f: { geometry: { type: string } }) => f.geometry?.type === 'LineString')
           .map((f: { properties: Record<string, unknown>; geometry: { coordinates: [number, number][] } }) => ({

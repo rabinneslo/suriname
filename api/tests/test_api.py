@@ -209,3 +209,14 @@ def test_gold_scenario(client):
     assert g['now']['mercury_t'] < g['today'][1]['mercury_t']
     assert g['years'][0]['people_exposed'] >= 700
     assert client.get(f'/api/runs/{client.run_id}/gold', params={'policy': 'magic'}).status_code == 422
+
+
+def test_traffic_layer_from_the_household_model(client):
+    if not seeded('households', 'destinations', 'roads'):
+        pytest.skip('database not seeded')
+    fc = client.get('/api/geo/traffic', params={'run_id': client.run_id, 'hour': 7}).json()
+    assert fc['features'], 'the run has car trips in Para'
+    p = fc['features'][0]['properties']
+    assert p['daily_vehicles'] >= 1 and p['congestion'] in ('free', 'near capacity', 'busy', 'over capacity')
+    d = client.get(f'/api/runs/{client.run_id}/traffic', params={'hour': 7}).json()
+    assert all(len(r) == 4 and r[3] >= r[2] for r in d['roads'])   # a day carries at least this hour

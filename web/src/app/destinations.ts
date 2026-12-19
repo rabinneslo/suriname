@@ -46,8 +46,8 @@ export interface JamRoad { name: string; class: string; jam_km: number; max_vc: 
 export interface TrafficHour { hour: number; jam_km: number; busy_km: number; delay_hours: number; }
 export interface TrafficSummary {
   hour: number;
-  /** [road id, v/c of the busier direction, vehicles per hour both ways] */
-  roads: [number, number, number][];
+  /** [road id, v/c of the busier direction, vehicles per hour both ways, vehicles per day both ways] */
+  roads: [number, number, number, number][];
   hours: TrafficHour[];
   top: JamRoad[];
   /** [destination id, people there this hour, vehicles arriving per day] */

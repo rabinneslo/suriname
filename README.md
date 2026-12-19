@@ -114,3 +114,18 @@ Model assumptions (oil revenue path, wages, trip rates) are guesses documented i
   gain nothing on their bill under any of the three designs (surplus already earns the tariff or more), so batteries
   need such a programme or a time-of-use tariff.
 * All results per year are in `national_results` (and `/api/runs/{id}/national`); households with panels in `run_solar`.
+
+## One set of numbers across the models
+
+* **Car trips.** The household simulation (`sim/sim.py`) makes about 290,000 car trips on a weekday in 2026; the
+  traffic model loads exactly those onto the roads, plus 20% for lorries, buses and taxis. The first traffic model (the
+  `daily_vehicles` in `data/roads.geojson` and `car_trips_in` in `data/zones.csv`) had about 478,000. Its volumes are
+  no longer shown: 'Vehicles per day' and the moving traffic come from the household model of the chosen run and time;
+  its zones only weigh where 'other workplaces' are. Check: the Jules Wijdenbosch bridge gets about 24,600 vehicles a
+  day in the household model; press reports say about 26,800.
+* **Small-scale gold miners.** 4,500 in the simulation's private households, 2,100 in gold-field camps (6,650 in the
+  census), and 15,000 in the gold scenario: the rest (about 8,400) are not counted by the census (mostly foreign
+  garimpeiros). Only the census miners earn household income in the simulation.
+* **Open: fuel.** Households report about 237 million litres of fuel a year (survey spending); the traffic model's car
+  kilometres need only about 75 million at 8 l/100 km. Suriname uses about 262 million litres of petrol a year
+  (EIA, 2023). The trip model misses weekend and long trips, so fuel and CO2 savings from cycle paths are on the low side.
