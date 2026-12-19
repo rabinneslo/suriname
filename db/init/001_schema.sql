@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS roads (
   name text,
   class text,
   daily_vehicles real,
+  daily_mopeds real,
   congestion text,
   am_vc_max real,
   geom geometry(LineString, 4326) NOT NULL
@@ -104,3 +105,6 @@ CREATE TABLE IF NOT EXISTS national_results (
 
 -- live updates: the worker sends NOTIFY sim_events '{"run_id":..,"kind":..,"period":..}' after each stored year,
 -- and the API sends NOTIFY run_queued when a run is requested.
+
+-- added 2026-12-19 for databases created before the column existed
+ALTER TABLE roads ADD COLUMN IF NOT EXISTS daily_mopeds real;

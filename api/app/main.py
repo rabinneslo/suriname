@@ -169,9 +169,9 @@ def geo_disputed():
 
 @app.get('/api/geo/traffic')
 def geo_traffic():
-    """Roads with modelled vehicles per day, for the moving-vehicle layer (simplified, about 0.5 MB)."""
+    """All roads with modelled vehicles (and mopeds) per day, for the moving-traffic layer."""
     return feature_collection("""SELECT 'Feature' AS type,
-        json_build_object('id', id, 'class', class, 'daily_vehicles', round(daily_vehicles), 'congestion', congestion) AS properties,
+        json_build_object('id', id, 'class', class, 'daily_vehicles', round(daily_vehicles), 'daily_mopeds', round(coalesce(daily_mopeds, 0)), 'congestion', congestion) AS properties,
         ST_AsGeoJSON(ST_SimplifyPreserveTopology(geom, 0.0001), 5)::json AS geometry
         FROM roads WHERE daily_vehicles > 0""")
 

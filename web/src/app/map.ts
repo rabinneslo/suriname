@@ -81,7 +81,7 @@ export class MapView implements OnDestroy {
         : '#374151') as never);
       this.map.setPaintProperty('roads', 'line-width', (roads === 'traffic'
         ? ['interpolate', ['linear'], ['coalesce', ['get', 'daily_vehicles'], 0], 0, 0.6, 30000, 5]
-        : ['interpolate', ['linear'], ['zoom'], 6, 0.7, 12, 2]) as never);
+        : ['interpolate', ['linear'], ['zoom'], 6, 0.7, 12, ['match', ['get', 'class'], ['residential', 'service', 'track', 'living_street', 'unclassified'], 0.8, 2], 18, ['match', ['get', 'class'], ['residential', 'service', 'track', 'living_street', 'unclassified'], 4, 8]]) as never);
     });
     // background photo or street map; the colour layers turn see-through over it
     effect(() => {
@@ -278,6 +278,7 @@ export class MapView implements OnDestroy {
           .filter((f: { geometry: { type: string } }) => f.geometry?.type === 'LineString')
           .map((f: { properties: Record<string, unknown>; geometry: { coordinates: [number, number][] } }) => ({
             id: Number(f.properties['id']), cls: String(f.properties['class'] ?? ''), dailyVehicles: Number(f.properties['daily_vehicles']),
+            dailyMopeds: f.properties['daily_mopeds'] === undefined ? undefined : Number(f.properties['daily_mopeds']),
             congestion: String(f.properties['congestion'] ?? 'free'), coords: f.geometry.coordinates,
           }));
         this.traffic.set(new Traffic(roads));

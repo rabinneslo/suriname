@@ -97,4 +97,12 @@ describe('vehicles', () => {
     // 100 cars/h, 50 mopeds/h each 20 minutes on the 10 km road -> about 16.7 mopeds on it, each met by 100 cars/h
     expect(t.passingsPerHour).toBeCloseTo((50 / 3) * 100, 0);
   });
+
+  it('uses the modelled mopeds per road when the road has them', () => {
+    const t = new Traffic([road({ cls: 'residential', dailyVehicles: 2400, dailyMopeds: 600 })]);
+    t.place(1 / 24, 10_000, 1, { moped: 5, walk: 0 }); // mix.moped is ignored for this road
+    // 25 mopeds/h over 10 km at 25 km/h (residential speed, below the 30 km/h moped speed) = 10 mopeds on the road
+    expect(t.onRoad.moped).toBeCloseTo(10, 5);
+    expect(speedKmh('residential', 'free')).toBe(25);
+  });
 });

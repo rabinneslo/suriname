@@ -11,12 +11,14 @@
 export type Kind = 'car' | 'moped' | 'walk';
 export const CONFLICT_KM = 0.015;
 /** how much the roads of each class attract mopeds and people on foot, relative to cars */
-const SLOW_USERS_WEIGHT: Record<string, number> = { motorway: 0, trunk: 0.3, primary: 0.6, secondary: 1, tertiary: 1.5 };
+const SLOW_USERS_WEIGHT: Record<string, number> = { motorway: 0, trunk: 0.3, primary: 0.6, secondary: 1, tertiary: 1.5, unclassified: 1.5, residential: 2, service: 2, track: 1.5, living_street: 3 };
 const KIND_KMH: Record<Kind, number> = { car: Infinity, moped: 30, walk: 6 };
 export interface TrafficRoad {
   id: number;
   cls: string;
   dailyVehicles: number;
+  /** mopeds per day from the traffic model (part of dailyVehicles); when missing, mix.moped is used */
+  dailyMopeds?: number;
   congestion: string;
   coords: [number, number][];
 }
@@ -31,7 +33,7 @@ export interface Vehicle {
 /** road users per car trip in this hour (mopeds from the simulation; walking/cycling is a guess) */
 export interface Mix { moped: number; walk: number; }
 
-const BASE_KMH: Record<string, number> = { motorway: 80, trunk: 70, primary: 60, secondary: 45, tertiary: 35 };
+const BASE_KMH: Record<string, number> = { motorway: 80, trunk: 70, primary: 60, secondary: 45, tertiary: 35, unclassified: 30, residential: 25, service: 20, track: 20, living_street: 15 };
 const CONGESTION_FACTOR: Record<string, number> = { free: 1, 'near capacity': 0.7, busy: 0.5, 'over capacity': 0.3 };
 const KM_PER_DEG_LAT = 111.32;
 
@@ -124,7 +126,9 @@ export class Traffic {
    */
   place(hourShare: number, maxDots = 4000, seed = 1, mix: Mix = { moped: 0, walk: 0 }, visible?: Set<number>): void {
     const n = this.roads.length;
-    const carFlow = this.roads.map((r) => r.dailyVehicles * hourShare);                 // cars per hour
+    // cars per hour (motor vehicles other than mopeds when the model gives mopeds per road)
+    const carFlow = this.roads.map((r) => Math.max(0, r.dailyVehicles - (r.dailyMopeds ?? 0)) * hourShare);
+    const mopedFlow = this.roads.map((r) => (r.dailyMopeds ?? 0) * hourShare);
     const w = this.roads.map((r) => SLOW_USERS_WEIGHT[r.cls.replace('_link', '')] ?? 1);
     const wMean = carFlow.reduce((a, f, i) => a + f * w[i], 0) / (carFlow.reduce((a, f) => a + f, 0) || 1) || 1;
     const expected: Record<Kind, number[]> = { car: [], moped: [], walk: [] };
@@ -134,7 +138,8 @@ export class Traffic {
     for (let i = 0; i < n; i++) {
       const L = this.lengthKm[i];
       const slowShare = w[i] / wMean;
-      const mopeds = (carFlow[i] * mix.moped * slowShare * L) / Math.min(KIND_KMH.moped, this.freeSpeed[i]);
+      const mopedsPerHour = this.roads[i].dailyMopeds !== undefined ? mopedFlow[i] : carFlow[i] * mix.moped * slowShare;
+      const mopeds = (mopedsPerHour * L) / Math.min(KIND_KMH.moped, this.freeSpeed[i]);
       const walkers = (carFlow[i] * mix.walk * slowShare * L) / Math.min(KIND_KMH.walk, this.freeSpeed[i]);
       // mixed traffic: every slow road user per km takes 0.5% off the car speed, never below half
       const slowPerKm = L > 0 ? (mopeds + walkers) / L : 0;

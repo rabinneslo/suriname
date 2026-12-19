@@ -56,12 +56,12 @@ def load_geo(cur, known_areas: set[str]) -> None:
 
 def load_roads(cur) -> None:
     cur.execute('TRUNCATE roads')
-    feats = json.load(open(config.STATIC_DATA / 'roads_major.geojson'))['features']
-    with cur.copy('COPY roads (name, class, daily_vehicles, congestion, am_vc_max, geom) FROM STDIN') as cp:
+    feats = json.load(open(config.STATIC_DATA / 'roads.geojson'))['features']   # all OSM roads incl. residential streets
+    with cur.copy('COPY roads (name, class, daily_vehicles, daily_mopeds, congestion, am_vc_max, geom) FROM STDIN') as cp:
         for f in feats:
             p = f['properties']; g = shape(f['geometry'])
             for ln in (g.geoms if g.geom_type == 'MultiLineString' else [g]):
-                cp.write_row((p.get('name'), p.get('class'), p.get('daily_vehicles'), p.get('congestion'), p.get('am_vc_max'), 'SRID=4326;' + ln.wkt))
+                cp.write_row((p.get('name'), p.get('class'), p.get('daily_vehicles'), p.get('daily_mopeds'), p.get('congestion'), p.get('am_vc_max'), 'SRID=4326;' + ln.wkt))
 
 
 def household_frame(pop_dir) -> pl.DataFrame:
@@ -92,6 +92,13 @@ def queue_default_runs(cur) -> None:
         cur.execute('INSERT INTO runs (scenario, label, hours, years) VALUES (%s, %s, %s, %s)',
                     (s, SCENARIO_LABELS.get(s, s), config.DEFAULT_HOURS, config.DEFAULT_YEARS))
     notify(cur, 'run_queued', {})
+
+
+def reload_roads() -> None:
+    with connect() as conn, conn.cursor() as cur:
+        load_roads(cur)
+        conn.commit()
+        log('roads reloaded')
 
 
 def seed(force: bool = False) -> None:

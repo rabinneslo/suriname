@@ -38,7 +38,7 @@ open http://localhost:8080
 The first start builds the population and then simulates three scenarios (2027-2035, hours sampled 3 days a month);
 the map shows each year as it is finished. `docker compose logs -f worker` shows progress.
 Start more runs from the app (or `POST /api/runs {"scenario": "oil_balanced", "hours": "full", "years": "2027-2035"}`).
-`docker compose down -v` wipes the database and starts over.
+`docker compose down -v` wipes the database and starts over. After `data/roads.geojson` changes: `docker compose run --rm worker python -m worker reload-roads`.
 
 On Apple Silicon the PostGIS image runs as amd64 under emulation (there is no arm64 image); the other services are native.
 The repository uses SHA-256 object format: clone with a recent git (2.42+).
@@ -69,6 +69,6 @@ GitHub Actions (`.github/workflows/ci.yml`) runs all of these on every pull requ
 | `api/` | FastAPI app |
 | `db/init/` | database schema |
 | `web/` | Angular app, unit tests (`src/**/*.spec.ts`) and Playwright tests (`e2e/`) |
-| `data/` | static map layers (major roads with traffic volumes, disputed Tigri area) |
+| `data/` | static map layers (all OSM roads with modelled traffic per day, disputed Tigri area) |
 
 Model assumptions (oil revenue path, wages, trip rates) are guesses documented in `sim/sim.py` and the project's design doc.
