@@ -8,7 +8,7 @@ import { EMPTY, Observable, filter, of, shareReplay, tap } from 'rxjs';
  * and the clock can fetch the next step while the current one shows (see Store.prefetch).
  * Live events of a run drop that run's answers (a run in progress writes new hours).
  */
-const CACHED = /^\/api\/runs\/(\d+)\/(areas|hourly|traffic|sectors|income-bins|gold|national|trips|cars)$/;
+const CACHED = /^\/api\/runs\/(\d+)\/(areas|hourly|traffic|sectors|income-bins|gold|national|trips|cars|fuel)$/;
 /** answers are 2-450 kB (moving cars for one hour are the biggest): some tens of MB at most */
 export const CACHE_SIZE = 96;
 

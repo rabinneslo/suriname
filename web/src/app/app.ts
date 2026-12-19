@@ -1,7 +1,7 @@
 import { DecimalPipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, inject, signal, viewChild } from '@angular/core';
 import * as d3 from 'd3';
-import { Store } from './store';
+import { Store, Weather } from './store';
 import { EventsService } from './events.service';
 import { MapView } from './map';
 import { BarChart, Bar } from './charts/bar-chart';
@@ -80,6 +80,11 @@ export class App {
   /** the chosen tab, or the overview when its scenario was switched off */
   protected readonly shownTab = computed(() => (this.tabs().some((t) => t.key === this.tab()) ? this.tab() : 'overview'));
   protected readonly activeRunCount = computed(() => this.store.activeRuns().length);
+
+  protected setWeather(w: Weather): void {
+    this.store.weather.set(w);
+    if (w !== 'dry') { this.tab.set('traffic'); this.showDetails.set(true); }
+  }
 
   protected setBike(b: BikeLevel): void {
     this.store.bike.set(b);

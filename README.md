@@ -126,6 +126,16 @@ Model assumptions (oil revenue path, wages, trip rates) are guesses documented i
 * **Small-scale gold miners.** 4,500 in the simulation's private households, 2,100 in gold-field camps (6,650 in the
   census), and 15,000 in the gold scenario: the rest (about 8,400) are not counted by the census (mostly foreign
   garimpeiros). Only the census miners earn household income in the simulation.
-* **Open: fuel.** Households report about 237 million litres of fuel a year (survey spending); the traffic model's car
-  kilometres need only about 75 million at 8 l/100 km. Suriname uses about 262 million litres of petrol a year
-  (EIA, 2023). The trip model misses weekend and long trips, so fuel and CO2 savings from cycle paths are on the low side.
+* **Fuel.** The traffic model now also has long trips (30 km+, to family in the districts, the beach, the interior:
+  0.05 a car on a weekday, 0.25 on a Sunday, GUESS) and counts the whole year (250 weekdays, 52 Saturdays between a
+  weekday and a Sunday, 63 Sundays and holidays). Household cars then drive about 1.7 billion km a year (13,000 km a car)
+  and burn about 164 million litres of petrol at 9 l/100 km (`/api/runs/{id}/fuel`); before, with weekday short trips
+  only, it was 87. For comparison: households report about 237 million litres (survey spending), and Suriname uses about
+  262 million litres of petrol a year in all (EIA, 2023), including taxis, boats, generators and gold-field machines.
+  With long trips the Wijdenbosch bridge gets about 29,000 vehicles a day (press: about 26,800).
+* **Rain.** `weather=rain` (traffic, trips, cars, road volumes): heavy showers in the morning and afternoon rush (6-9 and
+  14-18), every road loses 15% capacity, and the low minor streets of North Paramaribo and the old centre flood (half
+  capacity, 40% speed). About 1-6 such days a month (most in May-June). GUESSES until there is a flood map of the city.
+* **Population growth.** Households grow per district each year (census 2012-2024 growth rates, `HH_GROWTH` in
+  `sim/sim.py`) by weight, so incomes, electricity and car trips grow with them. People do not age, and there are no
+  births, deaths, new households or migration moves of individual people yet.

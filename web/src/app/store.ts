@@ -31,8 +31,9 @@ export function areasReq(runId: number, period: string) {
 export function hourlyReq(runId: number, period: string, dayType: DayType, month: number) {
   return { url: `/api/runs/${runId}/hourly`, params: { period, day_type: dayType, month } };
 }
-export function trafficReq(runId: number, period: string, dayType: DayType, hour: number, bike: BikeLevel, month: number) {
-  return { url: `/api/runs/${runId}/traffic`, params: { period, day_type: dayType, hour, bike, month } };
+export type Weather = 'dry' | 'rain';
+export function trafficReq(runId: number, period: string, dayType: DayType, hour: number, bike: BikeLevel, month: number, weather: Weather) {
+  return { url: `/api/runs/${runId}/traffic`, params: { period, day_type: dayType, hour, bike, month, weather } };
 }
 
 /**
@@ -88,6 +89,8 @@ export class Store {
   readonly destKinds = signal<string[]>(DEST_KINDS.map((k) => k.key));
   /** scenario: separated cycle paths (some car and moped trips switch to a bike) */
   readonly bike = signal<BikeLevel>('none');
+  /** scenario: heavy rain in the morning and afternoon rush, low streets flood */
+  readonly weather = signal<Weather>('dry');
   /**
    * one clock for the hour and year bars: 'day' loops the hours of the chosen year; 'years' runs through each year's
    * day hour by hour and then moves on to the next year (years only, when the run has no hourly results)
@@ -178,7 +181,7 @@ export class Store {
   readonly hasHourly = computed(() => this.hourly.value().length > 0);
   /** every household's trips loaded onto the roads for the chosen hour: jams, busy roads, people at destinations */
   readonly traffic = httpResource<TrafficSummary | null>(
-    () => (this.runId() && this.hasHourly() ? trafficReq(this.runId()!, this.period(), this.dayType(), this.hour(), this.bike(), this.trafficMonth()) : undefined),
+    () => (this.runId() && this.hasHourly() ? trafficReq(this.runId()!, this.period(), this.dayType(), this.hour(), this.bike(), this.trafficMonth(), this.weather()) : undefined),
     { defaultValue: null },
   );
   /** the last traffic answer, kept while the next hour loads (so the map does not flash) */
@@ -186,6 +189,11 @@ export class Store {
     source: () => (this.traffic.hasValue() ? this.traffic.value() : null),
     computation: (v, prev) => v ?? (this.hasHourly() ? prev?.value ?? null : null),
   });
+  /** household petrol over the year (all day types, short and long trips) */
+  readonly fuel = httpResource<{ petrol_ml_year: number; long_share_pct: number; with_long: { car_km_year_mn: number; co2_kt_year: number }; compare: { household_survey_ml: number; eia_petrol_all_uses_ml: number } } | null>(
+    () => (this.runId() && this.hasHourly() ? { url: `/api/runs/${this.runId()}/fuel`, params: { period: this.period() } } : undefined),
+    { defaultValue: null },
+  );
   readonly householdDay = httpResource<HouseholdDay | null>(
     () => (this.selectedHh() !== null && this.runId()
       ? { url: `/api/runs/${this.runId()}/households/${this.selectedHh()}`, params: { period: this.period(), day_type: this.dayType(), bike: this.bike(), month: this.trafficMonth() } }
@@ -251,7 +259,7 @@ export class Store {
     const reqs = [areasReq(runId, t.period)];
     if (hourly) {
       reqs.push(hourlyReq(runId, t.period, this.dayType(), t.month) as never);
-      reqs.push(trafficReq(runId, t.period, this.dayType(), t.hour, this.bike(), this.zoom() === 'years' ? 0 : t.month) as never);
+      reqs.push(trafficReq(runId, t.period, this.dayType(), t.hour, this.bike(), this.zoom() === 'years' ? 0 : t.month, this.weather()) as never);
     }
     for (const r of reqs) this.http.get(r.url, { params: r.params }).subscribe({ error: () => undefined });
   }
