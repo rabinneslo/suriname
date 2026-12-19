@@ -62,6 +62,7 @@
 
     <app-section key="traffic" title="Traffic">
       <label class="check"><input type="checkbox" data-testid="vehicles" [checked]="store.showVehicles()" (change)="store.showVehicles.set(!store.showVehicles())" /> Moving cars, mopeds and people</label>
+      <label class="check"><input type="checkbox" data-testid="gpu" [checked]="store.gpu()" (change)="store.gpu.set(!store.gpu())" /> Every home and every car at once (graphics card)</label>
       @if (store.showVehicles()) {
         <label class="sub-control">Cars start
           <select data-testid="car-mode" (change)="store.carMode.set($any(value($event)))">

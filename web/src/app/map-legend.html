@@ -12,7 +12,10 @@
   }
   @if (store.showVehicles() && store.trafficStats(); as t) {
     <span class="traffic" data-testid="traffic-stats">
-      @if (t.day; as d) {
+      @if (t.fleet && !t.day; as gpuOn) {
+        <i class="dot car"></i><span data-testid="fleet-driving">{{ t.fleet!.driving | number }}</span> cars driving <i class="dot parked"></i>{{ t.fleet!.parked | number }} parked <i class="dot home"></i>{{ t.fleet!.home | number }} at home
+        @if (expanded()) { <small> · every car in the country, one to one</small> }
+      } @else if (t.day; as d) {
         <i class="dot car"></i><span data-testid="cars-driving">{{ d.driving | number }}</span> cars driving <i class="dot parked"></i>{{ d.parked | number }} parked
         @if (expanded()) { <small> · every car one to one{{ d.shown < d.total ? ' (' + (d.shown | number) + ' of ' + (d.total | number) + ' in view; zoom in for all)' : '' }} · click a car or house</small> }
       } @else if (t.tripsHour !== undefined) {

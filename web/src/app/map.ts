@@ -8,6 +8,7 @@ import { Traffic, TrafficRoad, hourShares, CONFLICT_KM } from './vehicles';
 import { TripsResponse, nearOthers, tripPosition } from './trips';
 import { CarsResponse, carState } from './cars';
 import { decodeCars } from './arrow';
+import { Fleet, FleetState, Homes, decodeFleet, decodeHomes, fleetAt } from './gpu-layer';
 import { BIKE_CLASSES, DEST_KEY_EXPR, DEST_KIND, DEST_KINDS, badge, destKey, vcLabel } from './destinations';
 import { diffStates } from './feature-state';
 
@@ -52,6 +53,14 @@ export class MapView implements OnDestroy {
   private readonly traffic = signal<Traffic | null>(null);
   private readonly trips = signal<TripsResponse | null>(null);
   private readonly cars = signal<CarsResponse | null>(null);
+  // every home and every car on the graphics card (deck.gl)
+  private deck?: { setProps(p: object): void };
+  private deckLayers?: { Scatterplot: new (p: object) => unknown };
+  private readonly homes = signal<Homes | null>(null);
+  private readonly fleet = signal<Fleet | null>(null);
+  private fleetState?: FleetState;
+  private homesPos?: Float32Array;
+  private fleetReq?: { unsubscribe(): void };
   private readonly http = inject(HttpClient);
   private carsReq?: Subscription;
   private tripsReq?: Subscription;
@@ -166,6 +175,23 @@ export class MapView implements OnDestroy {
       t.place(share, carDots ? 3000 : 2000, hour + 1, mix, this.visibleRoads(t), carDots);
       this.simHours = 0;
     });
+    // every home once (static), and every car's tours for the day shown (deck.gl draws them all)
+    effect(() => {
+      if (!this.ready() || !this.store.gpu() || this.homes()) return;
+      this.http.get('/api/geo/households.arrow', { responseType: 'arraybuffer' })
+        .subscribe({ next: (b) => this.homes.set(decodeHomes(b)), error: () => undefined });
+    });
+    effect(() => {
+      const on = this.ready() && this.store.gpu() && this.store.showVehicles() && this.store.hasHourly();
+      const runId = this.store.runId(), period = this.store.period(), day = this.store.dayType(), bike = this.store.bike();
+      const month = this.store.trafficMonth(), weather = this.store.weather();
+      this.fleetReq?.unsubscribe();
+      if (!on || !runId) { this.fleet.set(null); return; }
+      this.fleetReq = this.http.get(`/api/runs/${runId}/fleet`, { params: { period, day_type: day, bike, month, weather }, responseType: 'arraybuffer' })
+        .subscribe({ next: (b) => this.fleet.set(decodeFleet(b)), error: () => this.fleet.set(null) });
+    });
+    effect(() => { if (!this.store.gpu() || !this.store.showVehicles()) this.deck?.setProps({ layers: [] }); });
+
     // every car of the households in view with its day plan (zoomed in)
     effect(() => {
       const runId = this.store.runId(), period = this.store.period(), day = this.store.dayType(), bike = this.store.bike();
@@ -200,7 +226,7 @@ export class MapView implements OnDestroy {
       const mode = this.store.carMode();
       const runId = this.store.runId(), period = this.store.period(), day = this.store.dayType(), hour = this.store.hour();
       this.view();
-      const on = this.ready() && this.store.showVehicles() && (mode === 'homes' || (mode === 'day' && !!this.map && this.map.getZoom() < DAY_ZOOM));
+      const on = this.ready() && this.store.showVehicles() && !this.store.gpu() && (mode === 'homes' || (mode === 'day' && !!this.map && this.map.getZoom() < DAY_ZOOM));
       if (!on || !runId || !this.map) { this.trips.set(null); return; }
       // homes in view plus a margin, so cars also drive in from just outside the screen
       const b = this.map.getBounds();
@@ -414,6 +440,7 @@ export class MapView implements OnDestroy {
     map.on('mouseleave', 'vehicles', () => { map.getCanvas().style.cursor = ''; });
     map.on('mouseleave', 'roads', () => { if (this.store.roads() === 'jams') this.popup?.remove(); });
     map.on('load', () => {
+      void this.initDeck(map);
       this.ready.set(true);
       map.flyTo({ center: PARAMARIBO, zoom: 6.4, duration: 0 });
       // the attribution starts folded, as a small (i)
@@ -603,14 +630,61 @@ export class MapView implements OnDestroy {
       pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: t.vehicles[i].kind, c: hit.has(i) ? 1 : 0 }, geometry: { type: 'Point', coordinates: p } }));
     }
     (this.map.getSource('vehicles') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features });
+    const fleetNow = this.drawGpu(this.store.hour() * 60 + minute);
     if (ts - this.lastStats < STATS_MS && this.store.trafficStats()) return;
     this.lastStats = ts;
     this.store.trafficStats.set({
       perDot: t.perDot, cars: Math.round(t.onRoad.car), mopeds: Math.round(t.onRoad.moped), walkers: Math.round(t.onRoad.walk),
       passings: Math.round(t.passingsPerHour), close, speedFree: t.carSpeedFree, speedMixed: t.carSpeedMixed,
       tripsHour: trips?.total_trips, tripPerDot: trips?.per_dot, tripCars: trips ? features.filter((f) => f.properties?.['k'] === 'car').length : undefined,
-      day,
+      day, fleet: fleetNow ? { driving: fleetNow.driving, parked: fleetNow.parked, home: fleetNow.home } : undefined,
     });
+  }
+
+  /** deck.gl over the map (its own canvas on top), loaded only when the map is up */
+  private async initDeck(map: MlMap): Promise<void> {
+    try {
+      const [{ MapboxOverlay }, { ScatterplotLayer }] = await Promise.all([import('@deck.gl/mapbox'), import('@deck.gl/layers')]);
+      const overlay = new MapboxOverlay({ interleaved: false, layers: [] });
+      map.addControl(overlay as never);
+      this.deck = overlay;
+      this.deckLayers = { Scatterplot: ScatterplotLayer as never };
+    } catch {
+      this.store.gpu.set(false);   // no WebGL2: the map's own sampled layers
+    }
+  }
+
+  /** homes (until houses take over at zoom 13) and every car, at this minute of the day */
+  private drawGpu(minuteOfDay: number): FleetState | null {
+    const homes = this.homes(), fleet = this.fleet(), L = this.deckLayers;
+    if (!this.deck || !L || !this.map || !this.store.gpu()) return null;
+    const zoom = this.map.getZoom();
+    const layers: unknown[] = [];
+    if (homes && zoom < 13 && this.store.showHouses()) {
+      if (this.homesPos?.length !== homes.n * 2) {
+        this.homesPos = new Float32Array(homes.n * 2);
+        for (let i = 0; i < homes.n; i++) { this.homesPos[2 * i] = homes.lon[i]; this.homesPos[2 * i + 1] = homes.lat[i]; }
+      }
+      const pos = this.homesPos;
+      layers.push(new L.Scatterplot({
+        id: 'gpu-homes', data: { length: homes.n, attributes: { getPosition: { value: pos, size: 2 } } },
+        getFillColor: [148, 163, 184, 140], radiusUnits: 'meters', getRadius: 6, radiusMinPixels: 0.6, radiusMaxPixels: 3,
+        updateTriggers: { getPosition: homes.n },
+      }));
+    }
+    let st: FleetState | null = null;
+    // zoomed in with every car on its real route (day plans), deck.gl leaves the cars to that layer
+    const detailed = this.store.carMode() === 'day' && zoom >= DAY_ZOOM && this.cars();
+    if (homes && fleet && this.store.showVehicles() && !detailed) {
+      st = this.fleetState = fleetAt(fleet, homes, minuteOfDay, this.fleetState);
+      layers.push(new L.Scatterplot({
+        id: 'gpu-cars', data: { length: fleet.cars, attributes: { getPosition: { value: st.positions, size: 2 }, getFillColor: { value: st.colors, size: 4, normalized: true } } },
+        radiusUnits: 'meters', getRadius: 5, radiusMinPixels: 1.2, radiusMaxPixels: 6,
+        updateTriggers: { getPosition: minuteOfDay, getFillColor: minuteOfDay },
+      }));
+    }
+    this.deck.setProps({ layers });
+    return st;
   }
 
   ngOnDestroy(): void {
