@@ -14,3 +14,5 @@ i.ring { display: inline-block; width: 9px; height: 9px; border-radius: 50%; bor
 i.house { display: inline-block; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid #6b7280; background: #fff; margin: 0 3px 0 6px; vertical-align: -1px; }
 i.house.car { border-color: #2563eb; }
 i.line { display: inline-block; width: 14px; height: 4px; border-radius: 2px; margin: 0 3px 0 6px; vertical-align: 2px; }
+
+.dot.home { background: rgba(96, 165, 250, 0.45); }

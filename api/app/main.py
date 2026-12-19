@@ -454,6 +454,39 @@ def household(run_id: int, hh_id: int, period: str = 'Baseline', day_type: str =
     return {'household': row, 'destinations': dests, 'cars': plans}
 
 
+@app.get('/api/geo/households.arrow')
+def households_arrow():
+    """Every household as columns (Arrow) for the map's GPU layer: position, cars, income per person."""
+    import pyarrow as pa
+    rows = fetch_all('SELECT hh_id, ST_X(geom) AS lon, ST_Y(geom) AS lat, n_car, inc_pc FROM households ORDER BY hh_id')
+    cols = {'hh_id': pa.array([r['hh_id'] for r in rows], pa.int32()), 'lon': pa.array([r['lon'] for r in rows], pa.float32()),
+            'lat': pa.array([r['lat'] for r in rows], pa.float32()), 'n_car': pa.array([r['n_car'] for r in rows], pa.int8()),
+            'inc_pc': pa.array([r['inc_pc'] for r in rows], pa.float32())}
+    r = arrow.response(cols, {'households': len(rows)})
+    r.headers['Cache-Control'] = 'public, max-age=3600'
+    return r
+
+
+_fleet_cache: dict = {}
+
+
+@app.get('/api/runs/{run_id}/fleet')
+def fleet(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', bike: str = 'none', month: int = MONTH,
+          weather: str = 'dry'):
+    """Every car's tours for the day (Arrow): home and destination, and the minutes it leaves, arrives, leaves again
+    and is home (whole minutes; 65535: the car stays home). `hh` is the household's row in /api/geo/households.arrow. For drawing all cars at once (zoomed out, straight lines)."""
+    from . import fleet as fl
+    check_day(period, day_type)
+    key = (run_id, period, day_type, bike, month, weather, health()['data_version'])
+    if key not in _fleet_cache:
+        res = traffic_result(run_id, period, day_type, bike, month, weather)
+        _fleet_cache[key] = fl.tours(traffic_model.net(), res, seed=run_id)
+        while len(_fleet_cache) > 6:
+            _fleet_cache.pop(next(iter(_fleet_cache)))
+    t = _fleet_cache[key]
+    return arrow.response(dict(t), {'cars': int(t['car'].max()) + 1 if len(t['car']) else 0, 'tours': int((t['dep'] < 65535).sum())})
+
+
 # ------------------------------------------------------------------ vector tiles (Mapbox Vector Tile, straight from PostGIS)
 TILE_SQL = {
     # below zoom 13 every n-th household only, so a tile stays small (Paramaribo holds half the country)

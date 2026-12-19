@@ -66,12 +66,14 @@ export class Store {
   readonly showSolar = signal(true);
   readonly basemap = signal<'none' | 'satellite' | 'streets'>('none');
   readonly showVehicles = signal(true);
+  /** every home and every car at once on the graphics card (deck.gl), also zoomed out */
+  readonly gpu = signal(true);
   /** cars: trips that start at homes of car-owning households, or spread over the roads by the traffic model's volumes */
   readonly carMode = signal<'day' | 'homes' | 'roads'>('day');
   /** household clicked on the map (its house or one of its cars) */
   readonly selectedHh = signal<number | null>(null);
   /** live numbers from the moving-traffic layer on the map */
-  readonly trafficStats = signal<{ perDot: number; cars: number; mopeds: number; walkers: number; passings: number; close: number; speedFree: number; speedMixed: number; tripsHour?: number; tripPerDot?: number; tripCars?: number; day?: { driving: number; parked: number; shown: number; total: number } } | null>(null);
+  readonly trafficStats = signal<{ perDot: number; cars: number; mopeds: number; walkers: number; passings: number; close: number; speedFree: number; speedMixed: number; tripsHour?: number; tripPerDot?: number; tripCars?: number; day?: { driving: number; parked: number; shown: number; total: number }; fleet?: { driving: number; parked: number; home: number } } | null>(null);
   readonly roads = signal<'off' | 'network' | 'traffic' | 'jams'>('jams');
   /** schools, hospitals, offices, ... as icons on the map, and which kinds */
   readonly showDestinations = signal(true);
