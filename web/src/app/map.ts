@@ -127,7 +127,7 @@ export class MapView implements OnDestroy {
         ? ['interpolate', ['linear'], ['coalesce', ['feature-state', 'day'], 0], 0, '#fde68a', 5000, '#f59e0b', 15000, '#dc2626', 30000, '#7f1d1d']
         : roads === 'jams'
           // v/c this hour from the traffic model: grey = no modelled traffic, green free, yellow, orange busy, red jam
-          ? ['step', ['coalesce', ['feature-state', 'vc'], -1], '#9ca3af', 0, '#4ade80', 0.5, '#facc15', 0.8, '#f97316', 1, '#dc2626', 1.5, '#7f1d1d']
+          ? ['step', ['coalesce', ['feature-state', 'vc'], -1], '#d1d5db', 0, '#cbd5e1', 0.5, '#facc15', 0.8, '#f97316', 1, '#dc2626', 1.5, '#7f1d1d']
           : '#374151') as never);
       this.map.setPaintProperty('roads', 'line-width', (roads === 'traffic'
         ? ['interpolate', ['linear'], ['coalesce', ['feature-state', 'day'], 0], 0, 0.6, 30000, 5]
@@ -146,7 +146,7 @@ export class MapView implements OnDestroy {
       map.setLayoutProperty('satellite', 'visibility', base === 'satellite' ? 'visible' : 'none');
       map.setLayoutProperty('streets', 'visibility', base === 'streets' ? 'visible' : 'none');
       map.setLayoutProperty('land', 'visibility', base === 'none' ? 'visible' : 'none');
-      const op = base === 'none' ? 0.85 : 0.35;
+      const op = base === 'none' ? 0.55 : 0.3;   // soft colours, so roads and traffic stand out
       map.setPaintProperty('resort-fill', 'fill-opacity', op);
       map.setPaintProperty('district-fill', 'fill-opacity', op);
       map.setPaintProperty('houses', 'circle-color', base === 'satellite' ? 'rgba(255,255,255,0)' : '#ffffff');
@@ -612,7 +612,14 @@ export class MapView implements OnDestroy {
     this.lastTick = ts;
     this.simHours += dt * SIM_HOURS_PER_SECOND;
     const along = t.along(this.simHours);
-    const pos = t.positions(this.simHours, along);
+    const all = t.positions(this.simHours, along);
+    // a calmer map: mopeds and people on foot only from zoom 13; when every car is drawn on the graphics card, the
+    // road-flow cars are left out
+    const near = this.map.getZoom() >= 13, fleetOn = this.store.gpu() && !!this.fleet() && !!this.homes();
+    const keep = all.map((_, i) => (t.vehicles[i].kind === 'car' ? !fleetOn : near));
+    const pos = all.filter((_, i) => keep[i]);
+    const kinds = t.vehicles.filter((_, i) => keep[i]).map((v) => v.kind);
+    const orig = keep.flatMap((k, i) => (k ? [i] : []));
     const features: GeoJSON.Feature<GeoJSON.Point>[] = [];
     let close = 0;
     const plans = this.store.carMode() === 'day' ? this.cars() : null;
@@ -635,7 +642,7 @@ export class MapView implements OnDestroy {
       }
       const hit = new Set(nearOthers(driving, pos, CONFLICT_KM));
       close = hit.size;
-      pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: t.vehicles[i].kind, c: 0 }, geometry: { type: 'Point', coordinates: p } }));
+      pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: kinds[i], c: 0 }, geometry: { type: 'Point', coordinates: p } }));
       driving.forEach((p, i) => features.push({ type: 'Feature', properties: { k: 'car', c: hit.has(i) ? 1 : 0, h: drivingHh[i], s: drivingHh[i] === sel ? 1 : 0 }, geometry: { type: 'Point', coordinates: p } }));
       day = { driving: driving.length, parked, shown: plans.shown, total: plans.total };
     } else if (trips) {
@@ -643,12 +650,12 @@ export class MapView implements OnDestroy {
       const cars = trips.trips.map((tr) => tripPosition(tr, minute)).filter((p): p is [number, number] => p !== null);
       const hit = new Set(nearOthers(cars, pos, CONFLICT_KM));
       close = hit.size;
-      pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: t.vehicles[i].kind, c: 0 }, geometry: { type: 'Point', coordinates: p } }));
+      pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: kinds[i], c: 0 }, geometry: { type: 'Point', coordinates: p } }));
       cars.forEach((p, i) => features.push({ type: 'Feature', properties: { k: 'car', c: hit.has(i) ? 1 : 0 }, geometry: { type: 'Point', coordinates: p } }));
     } else {
       const hit = new Set(t.conflicts(along));
       close = hit.size;
-      pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: t.vehicles[i].kind, c: hit.has(i) ? 1 : 0 }, geometry: { type: 'Point', coordinates: p } }));
+      pos.forEach((p, i) => features.push({ type: 'Feature', properties: { k: kinds[i], c: hit.has(orig[i]) ? 1 : 0 }, geometry: { type: 'Point', coordinates: p } }));
     }
     (this.map.getSource('vehicles') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features });
     const fleetNow = this.drawGpu(this.store.hour() * 60 + minute);
@@ -708,7 +715,7 @@ export class MapView implements OnDestroy {
     if (!this.deck || !L || !this.map || !this.store.gpu()) return null;
     const zoom = this.map.getZoom();
     const layers: unknown[] = [];
-    if (homes && zoom < 13 && this.store.showHouses()) {
+    if (homes && zoom < 13 && this.store.showHouses() && this.store.showDots()) {
       if (this.homesPos?.length !== homes.n * 2) {
         this.homesPos = new Float32Array(homes.n * 2);
         for (let i = 0; i < homes.n; i++) { this.homesPos[2 * i] = homes.lon[i]; this.homesPos[2 * i + 1] = homes.lat[i]; }
@@ -728,7 +735,7 @@ export class MapView implements OnDestroy {
       st = this.fleetState = fleetAt(fleet, homes, minuteOfDay, this.fleetState);
       layers.push(new L.Scatterplot({
         id: 'gpu-cars', data: { length: fleet.cars, attributes: { getPosition: { value: st.positions, size: 2 }, getFillColor: { value: st.colors, size: 4, normalized: true } } },
-        radiusUnits: 'meters', getRadius: 5, radiusMinPixels: 1.2, radiusMaxPixels: 6,
+        radiusUnits: 'meters', getRadius: 5, radiusMinPixels: 0.9, radiusMaxPixels: 6,
         updateTriggers: { getPosition: minuteOfDay, getFillColor: minuteOfDay },
       }));
     }

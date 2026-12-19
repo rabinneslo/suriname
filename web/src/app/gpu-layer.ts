@@ -11,7 +11,7 @@ export interface Fleet { cars: number; car: Int32Array; hh: Int32Array; destLon:
 export interface FleetState { positions: Float32Array; colors: Uint8Array; driving: number; parked: number; home: number; }
 
 const NO_TOUR = 65535;
-export const CAR_COLORS = { driving: [29, 78, 216, 235], parked: [71, 85, 105, 220], home: [96, 165, 250, 90] } as const;
+export const CAR_COLORS = { driving: [29, 78, 216, 230], parked: [100, 116, 139, 70], home: [0, 0, 0, 0] } as const;   // cars at home are not drawn
 
 function col<T>(t: Table, name: string): T {
   return t.getChild(name)!.toArray() as unknown as T;

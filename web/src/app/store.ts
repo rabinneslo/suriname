@@ -63,7 +63,7 @@ export class Store {
   readonly showDots = signal(false);
   readonly showHouses = signal(true);
   /** households with rooftop solar (runs of the solar scenario) */
-  readonly showSolar = signal(true);
+  readonly showSolar = signal(false);   // off at first: a calmer map (turn on for the solar scenarios)
   readonly basemap = signal<'none' | 'satellite' | 'streets'>('none');
   readonly showVehicles = signal(true);
   /** every home and every car at once on the graphics card (deck.gl), also zoomed out */
@@ -78,7 +78,7 @@ export class Store {
   readonly trafficStats = signal<{ perDot: number; cars: number; mopeds: number; walkers: number; passings: number; close: number; speedFree: number; speedMixed: number; tripsHour?: number; tripPerDot?: number; tripCars?: number; day?: { driving: number; parked: number; shown: number; total: number }; fleet?: { driving: number; parked: number; home: number } } | null>(null);
   readonly roads = signal<'off' | 'network' | 'traffic' | 'jams'>('jams');
   /** schools, hospitals, offices, ... as icons on the map, and which kinds */
-  readonly showDestinations = signal(true);
+  readonly showDestinations = signal(false);   // off at first: a calmer map
   readonly destKinds = signal<string[]>(DEST_KINDS.map((k) => k.key));
   /** scenario: separated cycle paths (some car and moped trips switch to a bike) */
   readonly bike = signal<BikeLevel>('none');
