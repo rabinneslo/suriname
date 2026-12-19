@@ -5,6 +5,7 @@ x-db-url: &db_url postgresql://sim:${POSTGRES_PASSWORD:-sim}@db:5432/sim
 services:
   db:
     image: postgis/postgis:17-3.5
+    platform: linux/amd64   # no arm64 image; runs under Rosetta / emulation on Apple Silicon
     environment:
       POSTGRES_USER: sim
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sim}

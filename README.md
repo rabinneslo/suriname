@@ -40,6 +40,9 @@ the map shows each year as it is finished. `docker compose logs -f worker` shows
 Start more runs from the app (or `POST /api/runs {"scenario": "oil_balanced", "hours": "full", "years": "2027-2035"}`).
 `docker compose down -v` wipes the database and starts over.
 
+On Apple Silicon the PostGIS image runs as amd64 under emulation (there is no arm64 image); the other services are native.
+The repository uses SHA-256 object format: clone with a recent git (2.42+).
+
 Behind a TLS-inspecting proxy, copy `docker-compose.override.example.yml` to `docker-compose.override.yml` and point it at
 the proxy's CA certificate.
 
