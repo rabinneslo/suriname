@@ -58,3 +58,15 @@ def test_seeded_layers_present(cur):
     assert cur.fetchone()[0] == n  # every household belongs to a known resort
     cur.execute('SELECT count(*) FROM resorts WHERE NOT ST_IsValid(geom)')
     assert cur.fetchone()[0] == 0
+
+
+def test_store_solar_households_and_schema_upgrade(cur):
+    from worker.runner import store_line
+    from worker.seed import apply_schema
+    apply_schema(cur)            # idempotent on a database that already has every table and column
+    run = make_run(cur, 'oil_balanced_solar')
+    store_line(cur, run, {'kind': 'solar', 'year': 2026, 'hh_ids': [11, 12]})
+    store_line(cur, run, {'kind': 'solar', 'year': 2029, 'hh_ids': [13]})
+    store_line(cur, run, {'kind': 'solar', 'year': 2029, 'hh_ids': [13]})   # replayed line
+    cur.execute('SELECT hh_id, year FROM run_solar WHERE run_id = %s ORDER BY hh_id', (run,))
+    assert cur.fetchall() == [(11, 2026), (12, 2026), (13, 2029)]

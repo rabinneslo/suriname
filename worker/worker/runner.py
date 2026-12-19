@@ -12,7 +12,7 @@ import traceback
 from . import config
 from .db import connect, notify
 from .transform import (AREA_COLS, BIN_COLS, SECTOR_COLS, HOURLY_COLS, parse_progress_line, parse_years,
-                        progress_fraction, rows, hourly_rows)
+                        progress_fraction, rows, hourly_rows, solar_rows)
 
 
 def log(msg: str) -> None:
@@ -41,6 +41,10 @@ def store_line(cur, run_id: int, d: dict) -> str | None:
     if kind == 'hourly':
         cur.executemany(f"INSERT INTO hourly_profile (run_id, {', '.join(HOURLY_COLS)}) VALUES ({', '.join(['%s'] * (len(HOURLY_COLS) + 1))}) ON CONFLICT DO NOTHING",
                         hourly_rows(d.get('rows', []), d['period'], run_id))
+        return None
+    if kind == 'solar':
+        cur.executemany('INSERT INTO run_solar (run_id, hh_id, year) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING',
+                        solar_rows(d.get('hh_ids', []), d['year'], run_id))
         return None
     if kind == 'national':
         from psycopg.types.json import Jsonb

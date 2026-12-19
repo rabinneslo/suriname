@@ -20,6 +20,7 @@ export const AREA_METRICS: Metric[] = [
   { key: 'kwh_month', label: 'Electricity per household', unit: 'kWh / month' },
   { key: 'airco_pct', label: 'Households with airco', unit: '%', digits: 1 },
   { key: 'car_pct', label: 'Households with a car', unit: '%', digits: 1 },
+  { key: 'solar_pct', label: 'Households with rooftop solar', unit: '%', digits: 1 },
   { key: 'oil_pct', label: 'Main earner in oil', unit: '%', digits: 1 },
   { key: 'gold_pct', label: 'Main earner in gold', unit: '%', digits: 1 },
   { key: 'gov_pct', label: 'Main earner in government', unit: '%', digits: 1 },
@@ -28,6 +29,9 @@ export const AREA_METRICS: Metric[] = [
 
 export const HOURLY_METRICS: Metric[] = [
   { key: 'h_elec', label: 'Electricity use per household', unit: 'kW', hourly: true, digits: 2, bad: true },
+  { key: 'h_solar', label: 'Rooftop solar output per household', unit: 'kW', hourly: true, digits: 3 },
+  { key: 'h_grid', label: 'Grid load per household (use minus solar)', unit: 'kW', hourly: true, digits: 2, bad: true },
+  { key: 'h_bat', label: 'Home battery output per household (− charging)', unit: 'kW', hourly: true, digits: 3 },
   { key: 'h_home', label: 'People at home', unit: '%', hourly: true, digits: 0 },
   { key: 'h_work', label: 'People at work', unit: '%', hourly: true, digits: 0 },
   { key: 'h_school', label: 'People at school', unit: '%', hourly: true, digits: 0 },
@@ -42,11 +46,15 @@ export const SCENARIO_LABEL: Record<string, string> = {
   no_oil: 'No oil',
   oil_balanced: 'Oil money, half saved',
   oil_spend_more: 'Oil money, most spent',
+  oil_balanced_solar: 'Oil money, half saved + rooftop solar',
+  oil_balanced_solar_battery: 'Oil money, half saved + solar + home batteries',
 };
 export const SCENARIO_COLOR: Record<string, string> = {
   no_oil: '#6b7280',
   oil_balanced: '#2563eb',
   oil_spend_more: '#d97706',
+  oil_balanced_solar: '#16a34a',
+  oil_balanced_solar_battery: '#7c3aed',
 };
 
 const PEOPLE = ['home_asleep', 'home_awake', 'travel', 'work', 'school', 'out', 'away_gold_camp'] as const;
@@ -56,6 +64,10 @@ export function hourlyValue(row: HourlyRow, key: string, households: number): nu
   const people = PEOPLE.reduce((s, k) => s + (row[k] ?? 0), 0) || 1;
   switch (key) {
     case 'h_elec': return households ? (row.electricity_mwh * 1000) / households : 0;
+    case 'h_solar': return households ? ((row.solar_mwh ?? 0) * 1000) / households : 0;
+    case 'h_bat': return households ? ((row.battery_mwh ?? 0) * 1000) / households : 0;
+    // runs from before solar was modelled have no grid_mwh: their grid load is their use
+    case 'h_grid': return households ? ((row.grid_mwh ?? row.electricity_mwh) * 1000) / households : 0;
     case 'h_home': return (100 * (row.home_asleep + row.home_awake)) / people;
     case 'h_work': return (100 * row.work) / people;
     case 'h_school': return (100 * row.school) / people;
@@ -69,8 +81,10 @@ export function hourlyValue(row: HourlyRow, key: string, households: number): nu
 export function sumHourly(rows: HourlyRow[]): HourlyRow | null {
   if (!rows.length) return null;
   const out = { ...rows[0], district: 'Suriname' } as HourlyRow;
-  const keys = ['electricity_mwh', ...PEOPLE, 'car_trips', 'moped_trips', 'bus_passenger_trips'] as const;
+  const keys = ['electricity_mwh', 'solar_mwh', 'grid_mwh', 'battery_mwh', ...PEOPLE, 'car_trips', 'moped_trips', 'bus_passenger_trips'] as const;
   for (const k of keys) (out as unknown as Record<string, number>)[k] = rows.reduce((s, r) => s + (r[k] ?? 0), 0);
+  // older runs have no solar columns: keep them missing rather than 0
+  for (const k of ['solar_mwh', 'grid_mwh', 'battery_mwh'] as const) if (rows.every((r) => r[k] === null || r[k] === undefined)) out[k] = null;
   return out;
 }
 

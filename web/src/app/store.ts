@@ -1,7 +1,7 @@
 import { Injectable, computed, effect, inject, linkedSignal, signal, untracked } from '@angular/core';
 import { HttpClient, HttpResourceRef, httpResource } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
-import { AreaRow, DayType, HourlyRow, IncomeBin, Run, Scenario, SectorRow, SimEvent, TrendRow } from './models';
+import { AreaRow, DayType, HourlyRow, IncomeBin, NationalRow, Run, Scenario, SectorRow, SimEvent, TrendRow } from './models';
 import { EventsService } from './events.service';
 import { areaDomain, hourlyValue, metricByKey, sortPeriods } from './metrics';
 import { BikeLevel, DEST_KINDS, TrafficSummary } from './destinations';
@@ -38,6 +38,8 @@ export class Store {
   readonly selectedArea = signal('Suriname');
   readonly showDots = signal(false);
   readonly showHouses = signal(true);
+  /** households with rooftop solar (runs of the solar scenario) */
+  readonly showSolar = signal(true);
   readonly basemap = signal<'none' | 'satellite' | 'streets'>('none');
   readonly showVehicles = signal(true);
   /** cars: trips that start at homes of car-owning households, or spread over the roads by the traffic model's volumes */
@@ -89,6 +91,8 @@ export class Store {
     () => (this.runId() && this.periods().length ? { url: `/api/runs/${this.runId()}/hourly`, params: { period: this.period(), day_type: this.dayType() } } : undefined),
     { defaultValue: [] },
   ), []);
+  /** yearly national figures of the selected run (electricity, solar, prices) */
+  readonly national = httpResource<NationalRow[]>(() => (this.runId() ? `/api/runs/${this.runId()}/national` : undefined), { defaultValue: [] });
   readonly trend = httpResource<TrendRow[]>(() => {
     const ids = this.scenarios.value().map((r) => r.id);
     return ids.length ? { url: '/api/trend', params: { area_id: this.selectedArea(), runs: ids.join(',') } } : undefined;
@@ -205,6 +209,7 @@ export class Store {
       if (e.run_id === this.runId()) {
         this.periodsRes.reload();
         this.trend.reload();
+        this.national.reload();
       }
     }
     if (e.kind === 'hourly' && e.run_id === this.runId() && e.period === this.period()) this.hourly.reload();

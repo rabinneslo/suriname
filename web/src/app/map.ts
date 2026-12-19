@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, afterNextRender, computed, effect, inject, signal, viewChild } from '@angular/core';
-import type { Map as MlMap, MapMouseEvent, Popup, GeoJSONSource } from 'maplibre-gl';
+import type { Map as MlMap, MapMouseEvent, Popup, GeoJSONSource, VectorTileSource } from 'maplibre-gl';
 import { Store } from './store';
-import { colorScale, formatValue, hourlyValue, matchExpression } from './metrics';
+import { colorScale, formatValue, hourlyValue, matchExpression, periodLabel } from './metrics';
 import { Traffic, TrafficRoad, hourShares, CONFLICT_KM } from './vehicles';
 import { TripsResponse, nearOthers, tripPosition } from './trips';
 import { CarsResponse, carState } from './cars';
@@ -193,6 +193,14 @@ export class MapView implements OnDestroy {
         .then((d: TripsResponse | null) => { if (!ctl.signal.aborted) this.trips.set(d); })
         .catch(() => undefined);
     });
+    // rooftop solar: households of the selected run with panels by the selected year
+    effect(() => {
+      const runId = this.store.runId(), year = Number(periodLabel(this.store.period())), show = this.store.showSolar();
+      if (!this.ready() || !this.map) return;
+      this.map.setLayoutProperty('solar', 'visibility', show && runId ? 'visible' : 'none');
+      if (!runId) return;
+      (this.map.getSource('solar') as VectorTileSource | undefined)?.setTiles([`${window.location.origin}/api/tiles/solar/{z}/{x}/{y}.pbf?run=${runId}&year=${year}`]);
+    });
     // busy roads and jams this hour (feature state per road), and people at each destination
     effect(() => {
       const t = this.store.trafficNow();
@@ -272,6 +280,8 @@ export class MapView implements OnDestroy {
             vehicles: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
             'hh-sel': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
             households: { type: 'vector', tiles: [`${origin}/api/tiles/households/{z}/{x}/{y}.pbf?v=${v}`], minzoom: 5, maxzoom: 15 },
+            // households with rooftop solar in the selected run and year; tiles set when a run is chosen
+            solar: { type: 'vector', tiles: [`${origin}/api/tiles/solar/{z}/{x}/{y}.pbf?run=1&year=2026`], minzoom: 5, maxzoom: 15 },
           },
           layers: [
             { id: 'background', type: 'background', paint: { 'background-color': '#dbeafe' } },
@@ -298,6 +308,14 @@ export class MapView implements OnDestroy {
               paint: {
                 'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, 1.6, 16, 2.6, 18, 8.4, 20, 33],
                 'circle-color': '#ffffff', 'circle-stroke-color': ['case', ['>', ['coalesce', ['get', 'n_car'], 0], 0], '#2563eb', '#6b7280'], 'circle-stroke-width': 0.8,
+              },
+            },
+            {
+              id: 'solar', type: 'circle', source: 'solar', 'source-layer': 'solar', layout: { visibility: 'none' },
+              paint: {
+                'circle-radius': ['interpolate', ['linear'], ['zoom'], 6, 1.2, 12, 2.6, 16, 5, 18, 9],
+                'circle-color': '#facc15', 'circle-stroke-color': '#a16207', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 8, 0, 12, 0.8],
+                'circle-opacity': 0.95,
               },
             },
             {

@@ -22,6 +22,17 @@ describe('metrics', () => {
     expect(hourlyValue(r, 'h_cars', 0)).toBe(50);
   });
 
+  it('computes solar output and net grid load per household', () => {
+    const r = hr({ electricity_mwh: 2, solar_mwh: 0.5, grid_mwh: 1.5 });
+    expect(hourlyValue(r, 'h_solar', 1000)).toBe(0.5);
+    expect(hourlyValue(r, 'h_grid', 1000)).toBe(1.5);
+    expect(hourlyValue(hr(), 'h_grid', 1000)).toBe(2);   // run without solar columns: grid load = use
+    const s = sumHourly([hr({ solar_mwh: 1, grid_mwh: 1 }), hr({ solar_mwh: 2, grid_mwh: -1 })])!;
+    expect(s.solar_mwh).toBe(3);
+    expect(s.grid_mwh).toBe(0);
+    expect(sumHourly([hr(), hr()])!.grid_mwh).toBeNull();
+  });
+
   it('adds district rows up to a national row', () => {
     const s = sumHourly([hr(), hr({ district: 'Wanica', work: 70, car_trips: 10 })])!;
     expect(s.district).toBe('Suriname');

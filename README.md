@@ -87,3 +87,24 @@ GitHub Actions (`.github/workflows/ci.yml`) runs all of these on every pull requ
 | `scripts/` | `fetch_destinations.py`: schools, hospitals, offices, shops, ports, mines from OpenStreetMap |
 
 Model assumptions (oil revenue path, wages, trip rates) are guesses documented in `sim/sim.py` and the project's design doc.
+
+### Electricity and rooftop solar (`sim/power.py`)
+
+* **Calibration**: every household's kWh is scaled so households on the grid buy 47% (IDB: 46-48%) of about 1,520 GWh of
+  sales in 2026 (290 MW peak, load factor 0.68, 12% losses), about 715 GWh. Business use (about 805 GWh, +3% a year) has an
+  assumed day shape. With these, the 2026 system peak comes out at about 280 MW (EAS: 280-290 MW) and the shortfall
+  against 210 MW firm capacity at about 120 MW in 2030 (government: 120-140 MW).
+* **Scenario `oil_balanced_solar`**: as `oil_balanced`, plus owner-occupiers of a house on the grid buy panels by income
+  rank: by 2035 about 37% of the top tenth, 20% around the 85th percentile, hardly any below the 75th. Systems cover 80%
+  of the household's yearly use (2-10 kWp, 1,400 kWh/kWp). Panels already counted in the census (2 kWp) are in every scenario.
+* **Tariffs**: the blocks, basistarief and teruglevertarief (115%) of S.B. 2024 no. 41 and the subjectsubsidie of
+  S.B. 2024 no. 42. `--tariff` picks the main design (decree_115, net_metering, net_billing); the others are reported too.
+* **Money**: EBS loses the bill difference and saves the fuel it no longer burns (USD 0.13/kWh); today's tariffs are below
+  that, so solar lowers the state's cost. Under cost-recovery tariffs (average cost USD 0.15/kWh) the gap is spread over
+  all kWh still sold: `cost_recovery_price_rise_pct`.
+* **Scenario `oil_balanced_solar_battery`**: as the solar scenario, and every new solar household also has a 10 kWh / 5 kW
+  battery (USD 450/kWh) that stores the panels' surplus. `--battery-mode grid` (default): an EBS programme empties it
+  evenly over 17:00-21:00, also into the grid. `--battery-mode own`: it only covers the house's own evening use. Owners
+  gain nothing on their bill under any of the three designs (surplus already earns the tariff or more), so batteries
+  need such a programme or a time-of-use tariff.
+* All results per year are in `national_results` (and `/api/runs/{id}/national`); households with panels in `run_solar`.
