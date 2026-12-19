@@ -54,7 +54,7 @@ export DATABASE_URL=postgresql://sim:sim@localhost:5432/sim
 (cd worker && pip install -r requirements-dev.txt && pytest -q)  # transform + queue + storage
 (cd api && pip install -r requirements-dev.txt && pytest -q)     # validation + endpoints + tiles
 (cd web && npm ci && npm run test:unit)                          # Vitest: metrics, store, live events, charts, app
-docker compose up -d --build && (cd web && npx playwright install chromium && npm run e2e)   # end-to-end
+docker compose up -d --build && (cd web && docker run --rm --network host --ipc=host -v "$PWD":/web -w /web mcr.microsoft.com/playwright:v1.57.0-noble npx playwright test)   # end-to-end
 ```
 
 GitHub Actions (`.github/workflows/ci.yml`) runs all of these on every pull request.

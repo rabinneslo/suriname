@@ -63,7 +63,11 @@ jobs:
         with: { node-version: '24', cache: npm, cache-dependency-path: web/package-lock.json }
       - name: Playwright
         working-directory: web
-        run: npm ci && npx playwright install --with-deps chromium && npx playwright test
+        # the Playwright image brings its own browsers and OS, so the runner's Ubuntu version does not matter
+        run: |
+          npm ci
+          docker run --rm --network host --ipc=host -e CI=1 -v "$PWD":/web -w /web \
+            mcr.microsoft.com/playwright:v1.57.0-noble npx playwright test
       - name: Logs on failure
         if: failure()
         run: docker compose logs --tail 200
