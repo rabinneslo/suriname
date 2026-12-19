@@ -85,6 +85,9 @@ def test_bill_designs():
     assert P.bill(imp, exp, 'net_metering')[0] == pytest.approx(P.BASE_FEE + P.blocks(np.array([400.0]))[0])
     assert P.bill(imp, exp, 'net_billing')[0] == pytest.approx(P.BASE_FEE + P.blocks(imp)[0] - P.AVOIDED_COST * 200)
     assert P.bill(np.array([0.0]), np.array([900.0]), 'decree_115')[0] == P.BASE_FEE    # minimumrekening
+    # cost-recovery rates: energy rates scale, the net-billing export price does not
+    assert P.bill(imp, exp, 'net_billing', k=2)[0] == pytest.approx(P.BASE_FEE + 2 * P.blocks(imp)[0] - P.AVOIDED_COST * 200)
+    assert P.bill(imp, exp, 'decree_115', k=2)[0] - P.BASE_FEE == pytest.approx(2 * (decree - P.BASE_FEE))
     with pytest.raises(ValueError):
         P.bill(imp, exp, 'free')
 

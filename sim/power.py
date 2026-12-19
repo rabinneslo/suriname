@@ -110,12 +110,12 @@ def adopt(has: np.ndarray, eligible: np.ndarray, income_rank: np.ndarray, draw: 
     return ~has & eligible & (draw < uptake_target(income_rank, year))
 
 
-def blocks(kwh: np.ndarray) -> np.ndarray:
-    """Energy charge (SRD) of kWh in one month through the household blocks."""
+def blocks(kwh: np.ndarray, k: float = 1.0) -> np.ndarray:
+    """Energy charge (SRD) of kWh in one month through the household blocks (all rates times k)."""
     kwh = np.maximum(np.asarray(kwh, float), 0)
     lo = np.r_[0.0, BLOCK_UPTO[:-1]]
     part = np.clip(kwh[..., None] - lo, 0, BLOCK_UPTO - lo)
-    return (part * BLOCK_RATE).sum(-1)
+    return (part * BLOCK_RATE * k).sum(-1)
 
 
 def marginal_rate(kwh: np.ndarray) -> np.ndarray:
@@ -131,19 +131,20 @@ def subject_subsidy(kwh: np.ndarray) -> np.ndarray:
     return np.where(i < len(SUBSIDY_SRD), SUBSIDY_SRD[np.minimum(i, len(SUBSIDY_SRD) - 1)], 0.0)
 
 
-def bill(imp: np.ndarray, exp: np.ndarray, design: str = 'decree_115') -> np.ndarray:
+def bill(imp: np.ndarray, exp: np.ndarray, design: str = 'decree_115', k: float = 1.0) -> np.ndarray:
     """Monthly bill before subsidy (SRD) for kWh imported and exported that month.
     decree_115:   imports through the blocks; exports credited at 115% of the household's marginal block rate (GUESS:
                   the decree does not say which block). Never below the basistarief (minimumrekening).
+    k scales the energy rates (cost-recovery tariffs); the net-billing export price stays the avoided cost.
     net_metering: the month's net kWh through the blocks; a surplus is lost.
     net_billing:  imports through the blocks; exports paid at the avoided fuel cost."""
     imp = np.asarray(imp, float); exp = np.asarray(exp, float)
     if design == 'decree_115':
-        energy = blocks(imp) - FEED_IN_FACTOR * marginal_rate(imp) * exp
+        energy = blocks(imp, k) - FEED_IN_FACTOR * k * marginal_rate(imp) * exp
     elif design == 'net_metering':
-        energy = blocks(np.maximum(imp - exp, 0))
+        energy = blocks(np.maximum(imp - exp, 0), k)
     elif design == 'net_billing':
-        energy = blocks(imp) - AVOIDED_COST * exp
+        energy = blocks(imp, k) - AVOIDED_COST * exp
     else:
         raise ValueError(design)
     return BASE_FEE + np.maximum(energy, 0)
@@ -181,7 +182,8 @@ def price_effect(use: np.ndarray, imp: np.ndarray, exp: np.ndarray, gen: np.ndar
     avg_tariff = res_rev0 / res_kwh0 if res_kwh0 else 0.0
     k = AVG_COST / avg_tariff if avg_tariff else 1.0                                    # cost recovery: all rates x k
     sales_after = res_kwh0 - 12 * float(((u - np.maximum(i - e, 0) if design == 'net_metering' else u - i) * ww).sum()) + nonres_gwh * 1e6
-    rise = (k * lost - avoided) / (AVG_COST * sales_after) if sales_after else 0.0
+    lost_cr = 12 * float(((bill(u, np.zeros_like(u), design, k) - bill(i, e, design, k)) * ww).sum())
+    rise = (lost_cr - avoided) / (AVG_COST * sales_after) if sales_after else 0.0
     med = float(np.median(u[~has])) if (~has).any() else float(np.median(u))
     bill_med_cr = BASE_FEE + k * float(blocks(np.array([med]))[0])
     solar_hh = float(ww[has].sum())

@@ -145,9 +145,9 @@ export class MapView implements OnDestroy {
     effect(() => {
       const runId = this.store.runId(), year = Number(periodLabel(this.store.period())), show = this.store.showSolar();
       if (!this.ready() || !this.map) return;
-      const src = this.map.getSource('solar') as VectorTileSource | undefined;
-      src?.setTiles([`${window.location.origin}/api/tiles/solar/{z}/{x}/{y}.pbf?run=${runId ?? 0}&year=${year}`]);
       this.map.setLayoutProperty('solar', 'visibility', show && runId ? 'visible' : 'none');
+      if (!runId) return;
+      (this.map.getSource('solar') as VectorTileSource | undefined)?.setTiles([`${window.location.origin}/api/tiles/solar/{z}/{x}/{y}.pbf?run=${runId}&year=${year}`]);
     });
     effect(() => {
       const sel = this.store.selectedArea();
@@ -194,7 +194,7 @@ export class MapView implements OnDestroy {
             vehicles: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
             households: { type: 'vector', tiles: [`${origin}/api/tiles/households/{z}/{x}/{y}.pbf?v=${v}`], minzoom: 5, maxzoom: 15 },
             // households with rooftop solar in the selected run and year; tiles set when a run is chosen
-            solar: { type: 'vector', tiles: [`${origin}/api/tiles/solar/{z}/{x}/{y}.pbf?run=0&year=2026`], minzoom: 5, maxzoom: 15 },
+            solar: { type: 'vector', tiles: [`${origin}/api/tiles/solar/{z}/{x}/{y}.pbf?run=1&year=2026`], minzoom: 5, maxzoom: 15 },
           },
           layers: [
             { id: 'background', type: 'background', paint: { 'background-color': '#dbeafe' } },
@@ -224,7 +224,7 @@ export class MapView implements OnDestroy {
               },
             },
             {
-              id: 'solar', type: 'circle', source: 'solar', 'source-layer': 'solar',
+              id: 'solar', type: 'circle', source: 'solar', 'source-layer': 'solar', layout: { visibility: 'none' },
               paint: {
                 'circle-radius': ['interpolate', ['linear'], ['zoom'], 6, 1.2, 12, 2.6, 16, 5, 18, 9],
                 'circle-color': '#facc15', 'circle-stroke-color': '#a16207', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 8, 0, 12, 0.8],
