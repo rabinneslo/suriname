@@ -11,6 +11,7 @@ from .events import broadcaster
 from . import trips as trip_planner
 from .traffic import model as traffic_model
 from .bikes import LABELS as BIKE_LABELS
+from . import gold
 from .validation import SCENARIOS, HOURS, DAY_TYPES, valid_period, valid_years
 
 PERIOD_ORDER = "CASE WHEN period = 'Baseline' THEN '0' ELSE period END"
@@ -146,6 +147,54 @@ def trend(area_id: str = 'Suriname', runs: str = Query('', description='comma-se
         return []
     return fetch_all(f'''SELECT r.scenario, r.label, a.* FROM area_results a JOIN runs r ON r.id = a.run_id
                          WHERE a.run_id = ANY(%s) AND a.area_id = %s ORDER BY a.run_id, {PERIOD_ORDER}''', (ids, area_id))
+
+
+# ------------------------------------------------------------------ gold mining and mercury scenario
+_gold_mines: dict[str, int] | None = None
+
+
+def gold_mines_per_resort() -> dict[str, int]:
+    """gold mines (OpenStreetMap) inside each resort; static, so counted once"""
+    global _gold_mines
+    if not _gold_mines:
+        rows = fetch_all("""SELECT r.area_id, count(d.id)::int AS n FROM resorts r
+                            LEFT JOIN destinations d ON d.kind = 'mine' AND d.sub = 'gold' AND ST_Contains(r.geom, d.geom)
+                            GROUP BY r.area_id""")
+        _gold_mines = {r['area_id']: r['n'] for r in rows}
+    return _gold_mines
+
+
+@app.get('/api/runs/{run_id}/gold')
+def gold_scenario(run_id: int, policy: str = 'none', period: str = 'Baseline'):
+    """Small-scale gold and mercury per year of the run, for one policy and for today (no policy): workforce, gold,
+    mercury, forest, health (interior villages that eat river fish) and the government budget (royalties, health care,
+    policy cost). `resorts`: people with high mercury per resort in `period`, for the map. Assumptions in api/app/gold.py."""
+    if policy not in gold.POLICIES:
+        raise HTTPException(422, f'policy must be one of {sorted(gold.POLICIES)}')
+    check_period(period)
+    nat = fetch_all('SELECT year, data FROM national_results WHERE run_id = %s ORDER BY year', (run_id,))
+    if not nat:
+        raise HTTPException(404, 'run has no yearly results yet')
+    activity = {r['year']: float(r['data'].get('small_scale_gold_activity_idx') or 100) for r in nat}
+    census = {r['year']: int(r['data'].get('small_scale_gold_workers') or 0) for r in nat}
+    mines = gold_mines_per_resort()
+    res = fetch_all("""SELECT period, area_id, district, persons FROM area_results WHERE run_id = %s AND level = 'resort'""", (run_id,))
+    by_year: dict[int, list[dict]] = {}
+    for r in res:
+        y = 2026 if r['period'] == 'Baseline' else int(r['period'])
+        by_year.setdefault(y, []).append({**r, 'persons': r['persons'] or 0, 'gold_mines': mines.get(r['area_id'], 0)})
+    exposed = {y: gold.exposed_people(rs) for y, rs in by_year.items()}
+    rows = gold.project(activity, census, exposed, policy)
+    today = rows if policy == 'none' else gold.project(activity, census, exposed, 'none')
+    y = 2026 if period == 'Baseline' else int(period)
+    now = next((r for r in rows if r['year'] == y), rows[-1])
+    p = gold.POLICIES[policy]
+    return {'policy': policy, 'label': p.label, 'note': p.note,
+            'policies': [{'key': k, 'label': v.label} for k, v in gold.POLICIES.items()],
+            'year': now['year'], 'now': now, 'years': rows, 'today': today, 'difference': gold.compare(rows, today),
+            'royalties_all_2026_srd_bn': gold.ROYALTIES_ALL_2026 / 1e9,
+            'resorts': gold.resort_exposure(by_year.get(now['year'], []), now['high_mercury_pct']),
+            'assumptions': gold.assumptions()}
 
 
 # ------------------------------------------------------------------ map layers (small; households and roads come as vector tiles)

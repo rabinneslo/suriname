@@ -10,6 +10,7 @@ import { LineChart, Series } from './charts/line-chart';
 import { AREA_METRICS, HOURLY_METRICS, SCENARIO_COLOR, SCENARIO_LABEL, formatValue, hourlyValue, periodLabel, sumHourly } from './metrics';
 import { Run, Scenario } from './models';
 import { BIKE_LEVELS, DEST_KINDS, TrafficHour } from './destinations';
+import { GOLD_POLICIES, GoldPolicy, GoldYear, HG_METRIC } from './gold';
 
 @Component({
   selector: 'app-root',
@@ -33,6 +34,34 @@ export class App {
   protected readonly destKinds = DEST_KINDS;
   protected readonly bikeLevels = BIKE_LEVELS;
   protected readonly String = String;
+  protected readonly goldPolicies = GOLD_POLICIES;
+
+  /** gold scenario: a value per year for today (grey) and the chosen policy */
+  private goldLines(key: keyof GoldYear, scale = 1): Series[] {
+    const g = this.store.gold.value();
+    if (!g) return [];
+    const line = (name: string, color: string, rows: GoldYear[]) => ({ name, color, points: rows.map((r) => ({ x: periodLabel(r.year === 2026 ? 'Baseline' : String(r.year)), y: Number(r[key]) * scale })) });
+    return g.policy === 'none' ? [line('Today', '#ca8a04', g.today)] : [line('Today: no new policy', '#9ca3af', g.today), line(g.label, '#16a34a', g.years)];
+  }
+  protected readonly goldXs = computed(() => (this.store.gold.value()?.years ?? []).map((r) => (r.year === 2026 ? '2026' : String(r.year))));
+  protected readonly mercurySeries = computed(() => this.goldLines('mercury_t'));
+  protected readonly fishSeries = computed(() => this.goldLines('fish_mercury_idx'));
+  protected readonly budgetSeries = computed(() => this.goldLines('budget_net_srd_bn'));
+  /** the chosen policy's numbers for the shown year, and today's for the same year */
+  protected readonly goldToday = computed(() => {
+    const g = this.store.gold.value();
+    return g?.today.find((r) => r.year === g.year) ?? null;
+  });
+
+  protected setGold(p: GoldPolicy): void {
+    const was = this.store.goldPolicy();
+    this.store.goldPolicy.set(p);
+    if (p !== 'off' && was === 'off') {
+      this.store.metricKey.set(HG_METRIC);
+      if (!this.store.destKinds().includes('mine_gold')) this.store.destKinds.update((ks) => [...ks, 'mine_gold']);
+    }
+    if (p === 'off' && this.store.metricKey() === HG_METRIC) this.store.metricKey.set('median_inc_pp');
+  }
 
   // new-run form
   protected readonly newScenario = signal<Scenario>('oil_balanced');
@@ -110,7 +139,7 @@ export class App {
   protected readonly ranking = computed(() => {
     const m = this.store.metric();
     if (m.hourly) return [];
-    return this.store.areas.value().filter((a) => a.level === 'resort')
+    return this.store.mapAreas().filter((a) => a.level === 'resort')
       .sort((a, b) => Number(b[m.key]) - Number(a[m.key]))
       .map((a) => ({ id: a.area_id, name: a.resort, district: a.district, value: formatValue(Number(a[m.key]), m) }));
   });

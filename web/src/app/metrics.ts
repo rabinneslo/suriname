@@ -1,4 +1,4 @@
-import { scaleQuantile, interpolateViridis, interpolateYlOrRd, interpolateBlues } from 'd3';
+import { scaleQuantize, scaleQuantile, interpolateViridis, interpolateYlOrRd, interpolateBlues } from 'd3';
 import { AreaRow, HourlyRow } from './models';
 
 export interface Metric {
@@ -10,6 +10,8 @@ export interface Metric {
   /** higher is worse: use a warm palette */
   bad?: boolean;
   digits?: number;
+  /** equal steps from 0 to the highest value (for metrics where most areas are near zero) */
+  linear?: boolean;
 }
 
 export const AREA_METRICS: Metric[] = [
@@ -24,6 +26,7 @@ export const AREA_METRICS: Metric[] = [
   { key: 'gold_pct', label: 'Main earner in gold', unit: '%', digits: 1 },
   { key: 'gov_pct', label: 'Main earner in government', unit: '%', digits: 1 },
   { key: 'households', label: 'Households', unit: '' },
+  { key: 'hg_high_pct', label: 'Mercury: people with high levels (gold scenario)', unit: '%', bad: true, digits: 1, linear: true },
 ];
 
 export const HOURLY_METRICS: Metric[] = [
@@ -89,6 +92,10 @@ export function colorScale(values: number[], m: Metric): (v: number) => string {
   const steps = [0.1, 0.25, 0.4, 0.55, 0.7, 0.85, 1].map((t) => (m.bad || m.hourly ? interp(0.12 + 0.88 * t) : interp(t * 0.95)));
   const lo = Math.min(...vals), hi = Math.max(...vals);
   if (lo === hi) return () => steps[3];
+  if (m.linear) {
+    const z = scaleQuantize<string>().domain([0, hi]).range(steps);
+    return (v: number) => (Number.isFinite(v) ? z(v) : '#d1d5db');
+  }
   const q = scaleQuantile<string>().domain(vals).range(steps);
   return (v: number) => (Number.isFinite(v) ? q(v) : '#d1d5db');
 }

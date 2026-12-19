@@ -31,6 +31,11 @@ web (nginx) ──► api (FastAPI) ──► db (PostgreSQL 17 + PostGIS)
   `&bike=main|all` is the cycle-path scenario (`api/app/bikes.py`): by trip length and how much of the route gets a
   separated path, some car and moped trips switch to a bike; the rest is routed again, and the new cyclists' health
   gain (WHO HEAT), fuel and CO2 saved are reported.
+  `/api/runs/{id}/gold?policy=none|retorts|processing|ban` is the gold-mining and mercury scenario (`api/app/gold.py`):
+  small-scale miners (calibrated to 15,000; the census finds about 6,650), gold, mercury released (88 t a year today),
+  forest cleared and muddy rivers, mercury in river fish (with a lag), health in interior villages that eat that fish
+  (high hair mercury, children's IQ, people needing care) and the government budget (small-scale gold royalties, health
+  care, the policy's cost). Every assumption is listed at the top of the module and returned with the answer.
 * **web**: map coloured by resort (per year) or district (per hour), year bar and hour bar with play, trend per scenario,
   day profile, income histogram, sectors, resort ranking, and a form to start new runs. Roads coloured by how busy they
   are each hour, a list of the worst jams, and schools, hospitals, government, offices, shops, ports and mines as icons

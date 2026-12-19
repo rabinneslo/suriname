@@ -62,3 +62,7 @@ h3 { font-size: 13px; margin: 14px 0 4px; }
 .bike { border-top: 1px solid #e5e7eb; margin-top: 8px; padding-top: 4px; font-size: 12px; }
 .bike h3 { color: #15803d; }
 .bike dd small { color: #6b7280; }
+.gold { border-top: 1px solid #e5e7eb; margin-top: 8px; padding-top: 4px; font-size: 12px; }
+.gold h3 { color: #a16207; }
+.gold dd small { color: #6b7280; }
+.gold details ul { padding-left: 16px; margin: 4px 0; }

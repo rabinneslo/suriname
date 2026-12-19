@@ -5,6 +5,7 @@ import { AreaRow, DayType, HourlyRow, IncomeBin, Run, Scenario, SectorRow, SimEv
 import { EventsService } from './events.service';
 import { metricByKey, sortPeriods } from './metrics';
 import { BikeLevel, DEST_KINDS, TrafficSummary } from './destinations';
+import { GoldPolicy, GoldResult, HG_METRIC, withMercury } from './gold';
 
 /** All app state as signals. Data follows the selection automatically (httpResource re-fetches when inputs change). */
 @Injectable({ providedIn: 'root' })
@@ -33,6 +34,8 @@ export class Store {
   readonly destKinds = signal<string[]>(DEST_KINDS.map((k) => k.key));
   /** scenario: separated cycle paths (some car and moped trips switch to a bike) */
   readonly bike = signal<BikeLevel>('none');
+  /** scenario: small-scale gold and mercury, with a policy ('off' hides it) */
+  readonly goldPolicy = signal<GoldPolicy>('off');
   readonly playing = signal(false);
   readonly hourPlaying = signal(false);
 
@@ -70,7 +73,15 @@ export class Store {
     return ids.length ? { url: '/api/trend', params: { area_id: this.selectedArea(), runs: ids.join(',') } } : undefined;
   }, { defaultValue: [] });
 
-  readonly areaRow = computed(() => this.areas.value().find((a) => a.area_id === this.selectedArea()) ?? null);
+  /** gold and mercury for the chosen policy (also loaded when the map shows mercury) */
+  readonly gold = httpResource<GoldResult | null>(() => {
+    const policy = this.goldPolicy() === 'off' ? (this.metricKey() === HG_METRIC ? 'none' : null) : this.goldPolicy();
+    return this.runId() && this.periods().length && policy ? { url: `/api/runs/${this.runId()}/gold`, params: { policy, period: this.period() } } : undefined;
+  }, { defaultValue: null });
+  /** area rows plus the mercury share per resort, district and country when the gold scenario is loaded */
+  readonly mapAreas = computed(() => withMercury(this.areas.value(), this.gold.hasValue() ? this.gold.value() : null));
+
+  readonly areaRow = computed(() => this.mapAreas().find((a) => a.area_id === this.selectedArea()) ?? null);
   readonly nationalRow = computed(() => this.areas.value().find((a) => a.level === 'national') ?? null);
   readonly hasHourly = computed(() => this.hourly.value().length > 0);
   /** every household's trips loaded onto the roads for the chosen hour: jams, busy roads, people at destinations */
