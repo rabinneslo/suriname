@@ -15,6 +15,7 @@ Not in the model: lorries, buses, taxis and through traffic (BACKGROUND adds a s
 crossings. The capacities are guesses (network.py), so treat the colours as 'where and when', not exact queue lengths.
 """
 from __future__ import annotations
+import lzma
 import threading
 from collections import OrderedDict
 
@@ -23,7 +24,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 
-from .db import fetch_all
+from .db import fetch_all, fetch_one, pool
 from .network import KX, Network, PURPOSES, build_network
 
 MOPED_PCU = 0.3            # a moped takes about a third of a car's road space. GUESS
@@ -421,6 +422,64 @@ def assign(net: Network, rows: list[dict], bike: str = 'none', day_type: str = '
     return TrafficResult(net, dem, flow, cap, free, weather)
 
 
+# ------------------------------------------------------------------ stored results
+def hourly_rows(run_id: int, period: str, day_type: str, month: int) -> list[dict]:
+    sql = '''SELECT district, hour, car_trips, moped_trips, work, school, "out" FROM hourly_profile
+             WHERE run_id = %s AND period = %s AND day_type = %s AND month = %s'''
+    return fetch_all(sql, (run_id, period, day_type, month)) or fetch_all(sql, (run_id, period, day_type, 0))
+
+
+def pack(flow: np.ndarray) -> bytes:
+    """whole vehicles per hour as uint16, xz-compressed (~200 kB for a day of the whole network)"""
+    return lzma.compress(np.clip(np.round(flow), 0, 65535).astype('<u2').tobytes(), preset=6)
+
+
+def unpack(blob: bytes, n_edges: int) -> np.ndarray:
+    return np.frombuffer(lzma.decompress(blob), '<u2').astype(np.float64).reshape(24, n_edges)
+
+
+def compute(net: Network, version: str, run_id: int, period: str, day_type: str, bike: str = 'none', month: int = 0,
+            weather: str = 'dry', store: bool = True) -> TrafficResult | None:
+    """the traffic for one run, year, month, day type, weather and cycle-path level: loaded from traffic_cache when it
+    is there (the demand is rebuilt from the hourly results, which is quick), else assigned and stored"""
+    rows = hourly_rows(run_id, period, day_type, month)
+    if not rows:
+        return None
+    row = fetch_one('''SELECT flow FROM traffic_cache WHERE run_id = %s AND period = %s AND month = %s AND day_type = %s
+                       AND weather = %s AND bike = %s AND data_version = %s''', (run_id, period, month, day_type, weather, bike, version))
+    if row:
+        dem = Demand(net, rows, day_type)
+        if bike != 'none':
+            from . import bikes
+            bikes.apply(net, dem, bike)
+        cap, free = conditions(net, weather)
+        return TrafficResult(net, dem, unpack(bytes(row['flow']), len(net.src)), cap, free, weather)
+    res = assign(net, rows, bike, day_type, weather)
+    if store:
+        with pool.connection() as conn:
+            conn.execute('''INSERT INTO traffic_cache (run_id, period, month, day_type, weather, bike, data_version, flow)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                            ON CONFLICT (run_id, period, month, day_type, weather, bike)
+                            DO UPDATE SET flow = EXCLUDED.flow, data_version = EXCLUDED.data_version, created_at = now()''',
+                         (run_id, period, month, day_type, weather, bike, version, pack(res.flow)))
+    return res
+
+
+def fuel_for(net: Network, version: str, run_id: int, period: str) -> dict:
+    """the year's petrol for a run and year, from fuel_cache or computed and stored"""
+    row = fetch_one('SELECT data FROM fuel_cache WHERE run_id = %s AND period = %s AND data_version = %s', (run_id, period, version))
+    if row:
+        return row['data']
+    out = fuel_year(net, {d: hourly_rows(run_id, period, d, 0) for d in ('weekday', 'sunday')})
+    if out:
+        import json as _json
+        with pool.connection() as conn:
+            conn.execute('''INSERT INTO fuel_cache VALUES (%s, %s, %s, %s)
+                            ON CONFLICT (run_id, period) DO UPDATE SET data = EXCLUDED.data, data_version = EXCLUDED.data_version''',
+                         (run_id, period, version, _json.dumps(out)))
+    return out
+
+
 # ------------------------------------------------------------------ fuel over a year
 CAR_L_PER_KM, MOPED_L_PER_KM, CO2_KG_PER_L = 0.09, 0.025, 2.3   # older petrol cars in town traffic. GUESS
 DAYS = {'weekday': 250, 'saturday': 52, 'sunday': 63}            # Sundays and public holidays together
@@ -476,10 +535,7 @@ class TrafficModel:
         with self._lock:
             if key in self._results:
                 return self._results[key]
-        sql = '''SELECT district, hour, car_trips, moped_trips, work, school, "out" FROM hourly_profile
-                 WHERE run_id = %s AND period = %s AND day_type = %s AND month = %s'''
-        rows = {d: fetch_all(sql, (run_id, period, d, month)) or fetch_all(sql, (run_id, period, d, 0)) for d in ('weekday', 'sunday')}
-        out = fuel_year(self.net(), rows)
+        out = fuel_for(self.net(), self._version or '', run_id, period)
         with self._lock:
             self._results[key] = out
         return out
@@ -494,6 +550,7 @@ class TrafficModel:
             return self._net
 
     def result(self, run_id: int, period: str, day_type: str, bike: str = 'none', month: int = 0, weather: str = 'dry') -> TrafficResult | None:
+        """from memory, else from the database (precomputed), else computed now and stored"""
         key = (run_id, period, day_type, bike, month, weather)
         with self._lock:
             if key in self._results:
@@ -504,12 +561,9 @@ class TrafficModel:
             with self._lock:
                 if key in self._results:
                     return self._results[key]
-            sql = '''SELECT district, hour, car_trips, moped_trips, work, school, "out" FROM hourly_profile
-                     WHERE run_id = %s AND period = %s AND day_type = %s AND month = %s'''
-            rows = fetch_all(sql, (run_id, period, day_type, month)) or fetch_all(sql, (run_id, period, day_type, 0))
-            if not rows:
+            res = compute(self.net(), self._version or '', run_id, period, day_type, bike, month, weather)
+            if res is None:
                 return None
-            res = assign(self.net(), rows, bike, day_type, weather)
             with self._lock:
                 self._results[key] = res
                 while len(self._results) > 12:

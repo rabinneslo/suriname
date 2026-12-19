@@ -39,6 +39,10 @@ web (nginx) ──► api (FastAPI) ──► db (PostgreSQL 17 + PostGIS)
   forest cleared and muddy rivers, mercury in river fish (with a lag), health in interior villages that eat that fish
   (high hair mercury, children's IQ, people needing care) and the government budget (small-scale gold royalties, health
   care, the policy's cost). Every assumption is listed at the top of the module and returned with the answer.
+* **traffic**: computes every finished run's traffic ahead of time (`api/app/precompute.py`, 4 processes; set
+  `TRAFFIC_WORKERS`): for every year the average weekday and Sunday, then every month, plus the year's petrol, stored in
+  `traffic_cache` / `fuel_cache` (vehicles per hour per road edge, uint16, xz: ~200 kB a day). The api reads them from
+  there; rain and cycle-path variants are computed the first time someone asks and then stored too.
 * **web**: map coloured by resort (per year) or district (per hour), one timeline (all years month by month, one year
   hour by hour, or one day) with play, trend per scenario,
   day profile, income histogram, sectors, resort ranking, and a form to start new runs. Roads coloured by how busy they
@@ -114,6 +118,9 @@ Model assumptions (oil revenue path, wages, trip rates) are guesses documented i
   gain nothing on their bill under any of the three designs (surplus already earns the tariff or more), so batteries
   need such a programme or a time-of-use tariff.
 * All results per year are in `national_results` (and `/api/runs/{id}/national`); households with panels in `run_solar`.
+
+Big answers go to the browser as Apache Arrow (`format=arrow` on `/traffic` and `/cars`): road loads and car routes
+as typed columns, the rest as JSON in the metadata; about 40% smaller than JSON for the cars, and read without parsing.
 
 ## One set of numbers across the models
 

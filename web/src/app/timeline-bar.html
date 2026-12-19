@@ -1,32 +1,30 @@
 <section class="player" data-testid="timeline-box" aria-label="Time">
-  <button type="button" class="play" data-testid="play" (click)="store.playing.set(!store.playing())" [disabled]="tl().max < 1"
+  <button type="button" class="play" data-testid="play" (click)="store.playing.set(!store.playing())" [disabled]="tl().max <= tl().min"
           [class.on]="store.playing()" [attr.aria-label]="store.playing() ? 'Pause' : 'Play'">{{ store.playing() ? '❚❚' : '▶' }}</button>
   <div class="when">
     <b data-testid="time-label">{{ timeLabel() }}</b>
-    <small>year <b data-testid="year">{{ periodLabel(store.period()) }}</b>@if (store.playing() && store.catchingUp()) { · loading… }</small>
+    <small>year <b data-testid="year">{{ periodLabel(store.period()) }}</b>@if (dayNote()) { · <span data-testid="day-note">{{ dayNote() }}</span> }@if (store.playing() && store.catchingUp()) { · loading… }</small>
   </div>
   <div class="track">
-    <input type="range" data-testid="timeline" min="0" [max]="tl().max" step="1" [value]="tl().value"
-           (input)="slide(+value($event))" [attr.aria-label]="tl().aria" />
+    <input type="range" data-testid="timeline" [min]="tl().min" [max]="tl().max" step="1" [value]="tl().value"
+           (input)="slide(+value($event))" aria-label="Date and hour" />
     <div class="ticks">@for (t of tl().ticks; track $index) { <span>{{ t }}</span> }</div>
   </div>
 
   <div class="opts">
-    <div class="seg" role="group" aria-label="Timeline zoom">
-      <button type="button" [class.on]="store.zoom() === 'years'" (click)="store.zoom.set('years')" data-testid="zoom-years">All years</button>
-      <button type="button" [class.on]="store.zoom() === 'year'" (click)="store.zoom.set('year')" [disabled]="!store.hasHourly()" data-testid="zoom-year">One year</button>
-      <button type="button" [class.on]="store.zoom() === 'day'" (click)="store.zoom.set('day')" [disabled]="!store.hasHourly()" data-testid="zoom-day">One day</button>
+    <div class="seg" role="group" aria-label="Step">
+      <button type="button" (click)="nudge(-1)" aria-label="One step back" data-testid="back">‹</button>
+      @for (s of steps; track s.key) {
+        <button type="button" [class.on]="store.step() === s.key" (click)="store.step.set(s.key)" [disabled]="!store.hasHourly()" [attr.data-testid]="'step-' + s.key">{{ s.label }}</button>
+      }
+      <button type="button" (click)="nudge(1)" aria-label="One step forward" data-testid="forward">›</button>
     </div>
-    @if (store.zoom() === 'years' && store.hasHourly()) {
-      <label class="hour-pick">Hour
-        <input type="range" data-testid="hour-slider" min="0" max="23" step="1" [value]="store.hour()" (input)="store.hour.set(+value($event))" aria-label="Hour of the day" />
-        <b data-testid="hour">{{ store.hour() }}:00</b>
-      </label>
-    }
-    <div class="seg" role="group" aria-label="Day of the week">
-      <button type="button" [class.on]="store.dayType() === 'weekday'" (click)="store.dayType.set('weekday')">Weekday</button>
-      <button type="button" [class.on]="store.dayType() === 'sunday'" (click)="store.dayType.set('sunday')">Sunday</button>
-    </div>
+    <label class="hour-pick">Go to
+      <input type="date" data-testid="date" [min]="minDate()" [max]="maxDate()" [value]="store.when().iso" (change)="pickDate(value($event))" />
+      <select data-testid="hour-pick" (change)="pickHour(+value($event))" aria-label="Hour of the day">
+        @for (h of hours; track h) { <option [value]="h" [selected]="h === store.hour()">{{ h }}:00</option> }
+      </select>
+    </label>
     <div class="seg speed" data-testid="speed" role="group" aria-label="Playback speed">
       <button type="button" [class.on]="store.speed() === 'slow'" (click)="store.speed.set('slow')" title="Slow">Slow</button>
       <button type="button" [class.on]="store.speed() === 'normal'" (click)="store.speed.set('normal')" title="Normal">Normal</button>

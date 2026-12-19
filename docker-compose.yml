@@ -41,6 +41,16 @@ services:
       retries: 40
     restart: unless-stopped
 
+  traffic:
+    # computes every finished run's traffic ahead of time (api/app/precompute.py); the api reads it from the database
+    build: ./api
+    command: ["python", "-m", "app.precompute"]
+    environment:
+      DATABASE_URL: *db_url
+      TRAFFIC_WORKERS: ${TRAFFIC_WORKERS:-4}
+    depends_on: { db: { condition: service_healthy } }
+    restart: unless-stopped
+
   web:
     build: ./web
     ports: ["${WEB_PORT:-8080}:80"]

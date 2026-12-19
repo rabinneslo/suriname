@@ -23,6 +23,9 @@ BIN_COLS = ['period', 'area_id', 'bin_from', 'households', 'poor_households']
 HOURLY_COLS = ['period', 'month', 'day_type', 'district', 'hour', 'electricity_mwh', 'solar_mwh', 'grid_mwh', 'battery_mwh', 'home_asleep', 'home_awake', 'travel', 'work',
                'school', 'out', 'away_gold_camp', 'car_trips', 'moped_trips', 'bus_passenger_trips']
 
+DAY_COLS = ['date', 'hour', 'day_type', 'district', 'electricity_mwh', 'solar_mwh', 'grid_mwh', 'battery_mwh', 'home_asleep', 'home_awake',
+            'travel', 'work', 'school', 'out', 'away_gold_camp', 'car_trips', 'moped_trips', 'bus_passenger_trips']
+
 # official OCHA COD admin-2 names -> census resort names used by the population
 COD_NAME = {('Brokopondo', 'Brownsweg'): 'Bronsweg', ('Brokopondo', 'Centrum'): 'Brokopondo Centrum',
             ('Brokopondo', 'Marechallkreek'): 'Marschalkreek', ('Marowijne', 'Moengo Tapu'): 'Moengotapoe',

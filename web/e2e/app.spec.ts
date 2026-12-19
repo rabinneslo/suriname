@@ -42,15 +42,16 @@ test.describe('Suriname simulation app', () => {
     await expect(page.getByTestId('area-value')).toContainText('%');
   });
 
-  test('one timeline moves through the years and months', async ({ page }) => {
+  test('one timeline in real time: dates and hours in order', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByTestId('year')).toHaveText('2026');
-    const slider = page.getByTestId('timeline');   // all years: one step per month
-    await expect.poll(async () => Number(await slider.getAttribute('max'))).toBeGreaterThan(12);
-    await slider.fill('12');
+    const slider = page.getByTestId('timeline');   // every hour of the run's years
+    await expect.poll(async () => Number(await slider.getAttribute('max'))).toBeGreaterThan(8760);
+    await slider.fill(String(8760 + 20));          // Fri 1 Jan 2027, 20:00
     await expect(page.getByTestId('year')).toHaveText('2027');
+    await expect(page.getByTestId('time-label')).toContainText('Fri 1 Jan 2027');
     await page.getByTestId('play').click();
-    await expect(page.getByTestId('time-label')).not.toContainText('Jan 2027', { timeout: 10000 });
+    await expect(page.getByTestId('time-label')).not.toContainText('Fri 1 Jan 2027 · 20:00', { timeout: 10000 });
     await page.getByTestId('play').click();
   });
 
@@ -135,24 +136,27 @@ test.describe('Suriname simulation app', () => {
     await expect(page.getByTestId('tab-overview')).toHaveAttribute('aria-selected', 'true');
   });
 
-  test('playing a day a second time needs no new results from the server', async ({ page }) => {
+  test('a day seen a second time needs no new results from the server', async ({ page }) => {
     test.setTimeout(180_000);
     const asked: string[] = [];
-    page.on('request', (r) => { if (/\/api\/runs\/\d+\/(traffic|trips|hourly|areas)\?/.test(r.url())) asked.push(r.url()); });
+    page.on('request', (r) => { if (/\/api\/runs\/\d+\/(traffic|trips|day|areas)\?/.test(r.url())) asked.push(r.url()); });
     await page.goto('/');
-    await expect(page.getByTestId('zoom-day')).toBeEnabled({ timeout: 60_000 });
-    await page.getByTestId('zoom-day').click();
-    await page.getByTestId('speed').getByRole('button', { name: 'Fast' }).click();
+    await expect(page.getByTestId('step-hour')).toBeEnabled({ timeout: 60_000 });
+    const slider = page.getByTestId('timeline');
     const label = page.getByTestId('time-label');
-    const start = await label.textContent();
-    await page.getByTestId('play').click();
-    // a full day: back at the same hour
-    await expect(label).not.toHaveText(start!, { timeout: 10_000 });
-    await expect(label).toHaveText(start!, { timeout: 90_000 });
+    const start = 8760 + 30 * 24 + 6;             // Sun 31 Jan 2027, 06:00
+    // a day hour by hour on the timeline, waiting for each hour's jams (they may still be computed the first time)
+    const walk = async () => {
+      for (let h = 0; h <= 24; h++) {
+        await slider.fill(String(start + h));
+        await expect(label).toContainText(`· ${(6 + h) % 24}:00`);
+        await expect(page.getByTestId('jams')).toContainText(`at ${(6 + h) % 24}:00`, { timeout: 60_000 });
+      }
+    };
+    await page.getByTestId('tab-traffic').click();
+    await walk();
     const firstDay = asked.length;
-    await expect(label).not.toHaveText(start!, { timeout: 10_000 });
-    await expect(label).toHaveText(start!, { timeout: 90_000 });
-    await page.getByTestId('play').click();
+    await walk();                                   // the same day again: everything comes from the app's cache
     expect(firstDay).toBeGreaterThan(20);
     expect(asked.length - firstDay).toBeLessThan(3);
   });
