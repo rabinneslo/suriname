@@ -30,7 +30,9 @@ jobs:
         with: { node-version: '24', cache: npm, cache-dependency-path: web/package-lock.json }
       - name: Database schema
         run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/init/001_schema.sql
-      - name: Worker tests
+      - name: Rust day loop (sim/core)
+        run: pip install ./sim/core
+      - name: Worker tests (incl. Rust = numba)
         working-directory: worker
         run: pip install -r requirements-dev.txt && python -m pytest -q
       - name: API tests
