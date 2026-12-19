@@ -101,3 +101,20 @@ def test_trips_from_car_owning_homes(client):
         row = fetch_one('SELECT n_car FROM households WHERE hh_id = %s', (t['hh_id'],))
         assert row['n_car'] > 0  # only households that own a car drive
     assert client.get(f'/api/runs/{client.run_id}/trips', params={'bbox': '1,2,3'}).status_code == 422
+
+
+def test_solar_tiles_and_scenario(client):
+    from app.db import pool
+    with pool.connection() as conn:
+        hh = conn.execute('SELECT hh_id FROM households ORDER BY hh_id LIMIT 2').fetchall()
+        for i, r in enumerate(hh):
+            conn.execute('INSERT INTO run_solar (run_id, hh_id, year) VALUES (%s, %s, %s)', (client.run_id, r['hh_id'], 2026 + 4 * i))
+    r = client.get('/api/tiles/solar/2/1/1.pbf', params={'run': client.run_id, 'year': 2030})
+    assert r.status_code == 200 and r.headers['content-type'] == 'application/vnd.mapbox-vector-tile'
+    assert client.get('/api/tiles/solar/2/1/1.pbf').status_code == 422                       # run is required
+    assert client.get('/api/tiles/solar/2/9/1.pbf', params={'run': client.run_id}).status_code == 400
+    assert client.get('/api/tiles/solar/2/1/1.pbf', params={'run': client.run_id, 'year': 2040}).status_code == 422
+    r = client.post('/api/runs', json={'scenario': 'oil_balanced_solar', 'hours': 'off', 'years': '2027-2028'})
+    assert r.status_code == 201 and r.json()['label'].endswith('rooftop solar')
+    with pool.connection() as conn:
+        conn.execute("UPDATE runs SET label = 'api-test', status = 'failed' WHERE id = %s", (r.json()['id'],))

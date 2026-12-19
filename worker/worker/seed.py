@@ -127,8 +127,16 @@ def reload_households() -> None:
         log('households reloaded')
 
 
+def upgrade_schema(cur) -> None:
+    """Apply db/init/001_schema.sql again: every statement in it is idempotent, so databases made before a column or
+    table was added get it (the init folder only runs on an empty volume)."""
+    if config.SCHEMA_SQL.exists():
+        cur.execute(config.SCHEMA_SQL.read_text())
+
+
 def seed(force: bool = False) -> None:
     with connect() as conn, conn.cursor() as cur:
+        upgrade_schema(cur); conn.commit()
         cur.execute("SELECT value FROM app_meta WHERE key = 'seeded'")
         if cur.fetchone() and not force:
             log('database already seeded')

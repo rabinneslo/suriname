@@ -11,14 +11,15 @@ GROUP = {'public_administration': 'Government', 'education_health': 'Education &
          'retail': 'Trade, transport & hospitality', 'transport': 'Trade, transport & hospitality',
          'hospitality': 'Trade, transport & hospitality', 'administrative_services': 'Other services',
          'other_services': 'Other services', 'household_employer': 'Other services'}
-SCENARIO_LABELS = {'no_oil': 'No oil', 'oil_balanced': 'Oil money, half saved', 'oil_spend_more': 'Oil money, most spent'}
+SCENARIO_LABELS = {'no_oil': 'No oil', 'oil_balanced': 'Oil money, half saved', 'oil_spend_more': 'Oil money, most spent',
+                   'oil_balanced_solar': 'Oil money, half saved + rooftop solar'}
 
 AREA_COLS = ['period', 'level', 'area_id', 'district', 'resort', 'households', 'persons', 'income_pp_month',
              'median_hh_income', 'median_inc_pp', 'poverty_pct', 'avg_hh_size', 'kwh_month', 'oil_pct', 'gold_pct',
-             'gov_pct', 'no_grid_pct', 'persons_poor_pct', 'unemployment_pct', 'airco_pct', 'car_pct']
+             'gov_pct', 'no_grid_pct', 'persons_poor_pct', 'unemployment_pct', 'airco_pct', 'car_pct', 'solar_pct']
 SECTOR_COLS = ['period', 'area_id', 'sector_group', 'households']
 BIN_COLS = ['period', 'area_id', 'bin_from', 'households', 'poor_households']
-HOURLY_COLS = ['period', 'day_type', 'district', 'hour', 'electricity_mwh', 'home_asleep', 'home_awake', 'travel', 'work',
+HOURLY_COLS = ['period', 'day_type', 'district', 'hour', 'electricity_mwh', 'solar_mwh', 'grid_mwh', 'home_asleep', 'home_awake', 'travel', 'work',
                'school', 'out', 'away_gold_camp', 'car_trips', 'moped_trips', 'bus_passenger_trips']
 
 # official OCHA COD admin-2 names -> census resort names used by the population
@@ -87,3 +88,8 @@ def parse_progress_line(line: str) -> dict | None:
 
 def hourly_rows(records: list[dict], period: str, run_id: int) -> list[tuple]:
     return rows([{**r, 'period': period} for r in records], HOURLY_COLS, run_id)
+
+
+def solar_rows(hh_ids: list[int], year: int, run_id: int) -> list[tuple]:
+    """Households that put panels on their roof in `year` (2026 = panels they already had)."""
+    return [(run_id, int(h), int(year)) for h in hh_ids]

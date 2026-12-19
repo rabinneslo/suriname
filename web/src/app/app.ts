@@ -9,6 +9,7 @@ import { Histogram } from './charts/histogram';
 import { LineChart, Series } from './charts/line-chart';
 import { AREA_METRICS, HOURLY_METRICS, SCENARIO_COLOR, SCENARIO_LABEL, formatValue, hourlyValue, periodLabel, sumHourly } from './metrics';
 import { Run, Scenario } from './models';
+import { POWER_COLORS, peakSeries, powerStats, powerYears, priceStats, rowFor, verdict } from './power';
 
 @Component({
   selector: 'app-root',
@@ -24,7 +25,7 @@ export class App {
 
   protected readonly areaMetrics = AREA_METRICS;
   protected readonly hourlyMetrics = HOURLY_METRICS;
-  protected readonly scenarioIds: Scenario[] = ['no_oil', 'oil_balanced', 'oil_spend_more'];
+  protected readonly scenarioIds: Scenario[] = ['no_oil', 'oil_balanced', 'oil_spend_more', 'oil_balanced_solar'];
   protected readonly scenarioLabel = SCENARIO_LABEL;
   protected readonly periodLabel = periodLabel;
   protected readonly hours = Array.from({ length: 24 }, (_, i) => i);
@@ -103,6 +104,16 @@ export class App {
     const m = this.dayMetric();
     return [{ name: m.label, color: '#2563eb', points: this.dayRows().map((r) => ({ x: String(r.hour), y: hourlyValue(r, m.key, this.dayHouseholds()) })) }];
   });
+
+  // electricity and rooftop solar
+  protected readonly powerColors = POWER_COLORS;
+  protected readonly powerRow = computed(() => rowFor(this.store.national.value(), this.store.period()));
+  protected readonly peakSeries = computed(() => peakSeries(this.store.national.value()));
+  protected readonly powerYears = computed(() => powerYears(this.store.national.value()));
+  protected readonly powerStats = computed(() => powerStats(this.powerRow()));
+  protected readonly priceStats = computed(() => priceStats(this.powerRow()));
+  protected readonly verdict = computed(() => verdict(this.powerRow()));
+  protected readonly solarRun = computed(() => (this.store.national.value().at(-1)?.solar_households ?? 0) > 5000);
 
   protected readonly ranking = computed(() => {
     const m = this.store.metric();

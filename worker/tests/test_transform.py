@@ -1,7 +1,8 @@
 import json
 import pytest
 from worker.transform import (AREA_COLS, SECTORS, parse_progress_line, parse_years, period_sort_key,
-                              progress_fraction, resort_key, rows, sector_group, hourly_rows, HOURLY_COLS)
+                              progress_fraction, resort_key, rows, sector_group, hourly_rows, HOURLY_COLS,
+                              solar_rows, SCENARIO_LABELS)
 
 
 def test_parse_years_range_and_single():
@@ -67,3 +68,9 @@ def test_parse_progress_line_handles_partial_and_valid_lines():
     assert parse_progress_line('[1,2]') is None
     d = parse_progress_line(json.dumps({'scenario': 'no_oil', 'kind': 'period', 'period': '2027'}))
     assert d['period'] == '2027'
+
+
+def test_solar_rows_and_columns():
+    assert solar_rows([5, 7], 2030, 3) == [(3, 5, 2030), (3, 7, 2030)]
+    assert 'solar_pct' in AREA_COLS and {'solar_mwh', 'grid_mwh'} <= set(HOURLY_COLS)
+    assert 'oil_balanced_solar' in SCENARIO_LABELS

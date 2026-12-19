@@ -227,8 +227,28 @@ TILE_SQL = {
 }
 
 
+# households with rooftop solar in one run, up to a year (2026 = panels they already had); every one at any zoom (few)
+SOLAR_TILE_SQL = """
+    WITH b AS (SELECT ST_TileEnvelope(%(z)s, %(x)s, %(y)s) AS env)
+    SELECT ST_AsMVT(t, 'solar', 4096, 'geom') AS mvt FROM (
+      SELECT h.hh_id, s.year, (round(h.kwh / 25) * 25)::int AS kwh,
+             ST_AsMVTGeom(ST_Transform(h.geom, 3857), b.env, 4096, 16, true) AS geom
+      FROM run_solar s JOIN households h USING (hh_id), b
+      WHERE s.run_id = %(run)s AND s.year <= %(year)s AND h.geom && ST_Transform(b.env, 4326)) t"""
+
+
 def households_every(z: int) -> int:
     return {12: 2, 11: 4, 10: 8, 9: 16, 8: 32, 7: 64}.get(z, 1 if z >= 13 else 128)
+
+
+@app.get('/api/tiles/solar/{z}/{x}/{y}.pbf')
+def solar_tile(z: int, x: int, y: int, run: int = Query(..., ge=1), year: int = Query(2035, ge=2026, le=2035)):
+    """Households with rooftop solar in run `run` by `year`."""
+    if not (0 <= z <= 18 and 0 <= x < 2 ** z and 0 <= y < 2 ** z):
+        raise HTTPException(400, 'tile out of range')
+    row = fetch_one(SOLAR_TILE_SQL, {'z': z, 'x': x, 'y': y, 'run': run, 'year': year})
+    return Response(bytes(row['mvt']) if row and row['mvt'] else b'', media_type='application/vnd.mapbox-vector-tile',
+                    headers={'Cache-Control': 'no-cache'})
 
 
 @app.get('/api/tiles/{layer}/{z}/{x}/{y}.pbf')

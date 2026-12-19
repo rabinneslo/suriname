@@ -1,4 +1,4 @@
-export type Scenario = 'no_oil' | 'oil_balanced' | 'oil_spend_more';
+export type Scenario = 'no_oil' | 'oil_balanced' | 'oil_spend_more' | 'oil_balanced_solar';
 export type DayType = 'weekday' | 'sunday';
 
 export interface Run {
@@ -39,7 +39,8 @@ export interface AreaRow {
   unemployment_pct: number;
   airco_pct: number;
   car_pct: number;
-  [k: string]: string | number;
+  solar_pct?: number;
+  [k: string]: string | number | undefined;
 }
 
 export interface SectorRow { sector_group: string; households: number; }
@@ -51,6 +52,10 @@ export interface HourlyRow {
   district: string;
   hour: number;
   electricity_mwh: number;
+  /** rooftop panels' output in this hour (MWh = average MW) */
+  solar_mwh?: number | null;
+  /** grid households' net load: use minus panel output (negative = feeding in) */
+  grid_mwh?: number | null;
   home_asleep: number;
   home_awake: number;
   travel: number;
@@ -61,6 +66,43 @@ export interface HourlyRow {
   car_trips: number;
   moped_trips: number;
   bus_passenger_trips: number;
+}
+
+/** One year of /api/runs/{id}/national (the simulation's national.csv row). Electricity fields only for runs with hours. */
+export interface NationalRow {
+  year: number;
+  households: number;
+  household_electricity_gwh: number;
+  solar_households?: number;
+  solar_mwp?: number;
+  solar_investment_usd_mn?: number;
+  residential_sales_gwh?: number;
+  nonres_sales_gwh?: number;
+  solar_gwh?: number;
+  solar_exported_gwh?: number;
+  system_peak_mw?: number;
+  system_peak_mw_no_solar?: number;
+  system_peak_hour?: number;
+  evening_peak_mw?: number;
+  midday_peak_mw?: number;
+  midday_peak_mw_no_solar?: number;
+  firm_capacity_mw?: number;
+  shortfall_mw?: number;
+  shortfall_mw_no_solar?: number;
+  peak_relief_mw?: number;
+  tariff_design?: string;
+  lost_revenue_srd_mn?: number;
+  avoided_fuel_srd_mn?: number;
+  subject_subsidy_change_srd_mn?: number;
+  state_cost_change_srd_mn?: number;
+  avg_residential_tariff_srd_kwh?: number;
+  cost_recovery_factor?: number;
+  cost_recovery_price_rise_pct?: number;
+  median_non_solar_kwh?: number;
+  median_non_solar_extra_srd_month?: number;
+  solar_bill_saving_srd_month?: number;
+  solar_payback_years?: number | null;
+  [k: string]: string | number | null | undefined;
 }
 
 export interface TrendRow extends AreaRow { scenario: Scenario; label: string; run_id: number; }

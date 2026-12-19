@@ -54,6 +54,7 @@
     <fieldset>
       <legend>Layers</legend>
       <label class="check"><input type="checkbox" data-testid="dots" [checked]="store.showDots()" (change)="store.showDots.set(!store.showDots())" /> Households as dots</label>
+      <label class="check"><input type="checkbox" data-testid="solar" [checked]="store.showSolar()" (change)="store.showSolar.set(!store.showSolar())" /> Rooftop solar (yellow)</label>
       <label class="check"><input type="checkbox" data-testid="houses" [checked]="store.showHouses()" (change)="store.showHouses.set(!store.showHouses())" /> Houses (zoom in)</label>
       <label class="check"><input type="checkbox" data-testid="vehicles" [checked]="store.showVehicles()" (change)="store.showVehicles.set(!store.showVehicles())" /> Traffic: cars, mopeds, people</label>
       @if (store.showVehicles()) {
@@ -124,6 +125,7 @@
         </span>
         <span><i class="ring"></i>Red ring (zoomed in): a car within 15 m of someone on a moped, bike or foot. Cars pass or meet such people about {{ (t.passings / 1e6).toFixed(1) }} million times this hour. Mixed traffic slows cars from {{ t.speedFree.toFixed(0) }} to {{ t.speedMixed.toFixed(0) }} km/h on average.</span>
       }
+      @if (store.showSolar() && solarRun()) { <span><i class="dot sun"></i>household with rooftop solar ({{ store.national.value().at(-1)?.solar_households?.toLocaleString('en-US') }} by {{ store.national.value().at(-1)?.year }})</span> }
       @if (store.showHouses()) { <span><i class="house car"></i>house of a household with a car <i class="house"></i>without (zoom in)</span> }
       @if (store.showDots() && !store.metric().hourly) { <span>Dots: income per person, red = low, green = high. Zoom in to see every household.</span> }
     </div>
@@ -149,6 +151,20 @@
     @if (store.hasHourly()) {
       <h3>{{ dayMetric().label }} through the day</h3>
       <app-line-chart [series]="daySeries()" [xs]="hours.map(String)" [marker]="String(store.hour())" title="Day profile" />
+    }
+
+    @if (peakSeries().length) {
+      <h3 data-testid="power-title">Electricity: peak demand and rooftop solar (MW)</h3>
+      <app-line-chart [series]="peakSeries()" [xs]="powerYears()" [marker]="periodLabel(store.period())" title="Peak demand by year" />
+      <div class="keys">
+        @for (s of peakSeries(); track s.name) { <span><i [style.background]="s.color"></i>{{ s.name }}</span> }
+      </div>
+      @if (verdict()) { <p class="verdict" data-testid="solar-verdict">{{ verdict() }}</p> }
+      <dl class="stats" data-testid="power-stats">
+        @for (s of powerStats(); track s[0]) { <dt>{{ s[0] }}</dt><dd>{{ s[1] }}</dd> }
+        @for (s of priceStats(); track s[0]) { <dt>{{ s[0] }}</dt><dd>{{ s[1] }}</dd> }
+      </dl>
+      <p class="note">Whole country, {{ periodLabel(store.period()) }}. Peak demand at the power plants: households (this simulation, calibrated to EBS sales) plus business use and losses (assumed). Prices compare the same households with and without their panels. Assumptions: sim/power.py.</p>
     }
 
     <h3>Income per person (SRD / month)</h3>

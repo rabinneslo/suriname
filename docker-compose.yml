@@ -23,7 +23,7 @@ services:
     build: { context: ., dockerfile: worker/Dockerfile }
     environment:
       DATABASE_URL: *db_url
-      DEFAULT_RUNS: ${DEFAULT_RUNS:-oil_balanced,no_oil,oil_spend_more}
+      DEFAULT_RUNS: ${DEFAULT_RUNS:-oil_balanced,no_oil,oil_spend_more,oil_balanced_solar}
       DEFAULT_HOURS: ${DEFAULT_HOURS:-sample}
       DEFAULT_YEARS: ${DEFAULT_YEARS:-2027-2035}
     volumes: [simdata:/data]
