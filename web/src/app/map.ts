@@ -83,6 +83,16 @@ export class MapView implements OnDestroy {
         ? ['interpolate', ['linear'], ['coalesce', ['get', 'daily_vehicles'], 0], 0, 0.6, 30000, 5]
         : ['interpolate', ['linear'], ['zoom'], 6, 0.7, 12, 2]) as never);
     });
+    // satellite photos: hide the grey land fill and make the area colours see-through
+    effect(() => {
+      const sat = this.store.satellite();
+      if (!this.ready() || !this.map) return;
+      const map = this.map;
+      map.setLayoutProperty('satellite', 'visibility', sat ? 'visible' : 'none');
+      map.setLayoutProperty('land', 'visibility', sat ? 'none' : 'visible');
+      for (const id of ['resort-fill', 'district-fill']) map.setPaintProperty(id, 'fill-opacity', sat ? 0.3 : 0.85);
+      map.setPaintProperty('disputed-fill', 'fill-opacity', sat ? 0.1 : 0.25);
+    });
     effect(() => {
       const houses = this.store.showHouses() && !this.store.showDots();
       const vehicles = this.store.showVehicles();
@@ -134,12 +144,18 @@ export class MapView implements OnDestroy {
             resorts: { type: 'geojson', data: `${origin}/api/geo/resorts`, promoteId: 'area_id' },
             districts: { type: 'geojson', data: `${origin}/api/geo/districts` },
             disputed: { type: 'geojson', data: `${origin}/api/geo/disputed` },
+            satellite: {
+              type: 'raster', tileSize: 256, maxzoom: 19,
+              tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+              attribution: 'Imagery: Esri, Maxar, Earthstar Geographics, and the GIS User Community',
+            },
             roads: { type: 'vector', tiles: [`${origin}/api/tiles/roads/{z}/{x}/{y}.pbf`], minzoom: 4, maxzoom: 14 },
             vehicles: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
             households: { type: 'vector', tiles: [`${origin}/api/tiles/households/{z}/{x}/{y}.pbf`], minzoom: 5, maxzoom: 14 },
           },
           layers: [
             { id: 'background', type: 'background', paint: { 'background-color': '#dbeafe' } },
+            { id: 'satellite', type: 'raster', source: 'satellite', layout: { visibility: 'none' } },
             { id: 'land', type: 'fill', source: 'resorts', paint: { 'fill-color': '#f3f4f6' } },
             { id: 'resort-fill', type: 'fill', source: 'resorts', paint: { 'fill-color': '#e5e7eb', 'fill-opacity': 0.85 } },
             { id: 'district-fill', type: 'fill', source: 'districts', layout: { visibility: 'none' }, paint: { 'fill-color': '#e5e7eb', 'fill-opacity': 0.85 } },

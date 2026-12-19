@@ -54,6 +54,7 @@
     <fieldset>
       <legend>Layers</legend>
       <label class="check"><input type="checkbox" data-testid="dots" [checked]="store.showDots()" (change)="store.showDots.set(!store.showDots())" /> Households as dots</label>
+      <label class="check"><input type="checkbox" data-testid="satellite" [checked]="store.satellite()" (change)="store.satellite.set(!store.satellite())" /> Satellite photo background</label>
       <label class="check"><input type="checkbox" data-testid="houses" [checked]="store.showHouses()" (change)="store.showHouses.set(!store.showHouses())" /> Houses (zoom in)</label>
       <label class="check"><input type="checkbox" data-testid="vehicles" [checked]="store.showVehicles()" (change)="store.showVehicles.set(!store.showVehicles())" /> Traffic: cars, mopeds, people</label>
       <label>Roads
