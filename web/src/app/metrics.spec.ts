@@ -1,4 +1,4 @@
-import { colorScale, formatValue, hourlyValue, matchExpression, metricByKey, resortColours, sortPeriods, sumHourly, periodLabel } from './metrics';
+import { colorClasses, colorScale, formatValue, hourlyValue, matchExpression, metricByKey, resortColours, sortPeriods, sumHourly, periodLabel } from './metrics';
 import { AreaRow, HourlyRow } from './models';
 
 const hr = (over: Partial<HourlyRow> = {}): HourlyRow => ({
@@ -57,5 +57,18 @@ describe('metrics', () => {
     expect(e.slice(0, 3)).toEqual(['match', ['get', 'area_id'], 'Para/Zanderij']);
     expect(e.at(-1)).toBe('#e5e7eb');
     expect(matchExpression('area_id', new Map())).toEqual(['literal', '#e5e7eb']);
+  });
+});
+
+describe('fixed colour classes', () => {
+  it('keeps colours put when the domain spans the day', () => {
+    const m = metricByKey('h_elec');
+    const day = [0.2, 0.3, 0.4, 0.5, 0.8, 1.2, 1.6];
+    const s = colorScale(day, m);
+    expect(s(0.2)).not.toBe(s(1.6));     // night and evening peak get different colours
+    const cls = colorClasses(day, m);
+    expect(cls.length).toBe(7);
+    expect(cls[0].from).toBe(0.2);
+    expect(cls.map((c) => c.from)).toEqual([...cls.map((c) => c.from)].sort((a, b) => a - b));
   });
 });

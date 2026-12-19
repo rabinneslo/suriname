@@ -50,6 +50,12 @@
       </div>
       @if (!store.hasHourly()) { <small>This run has no hourly results.</small> }
     </fieldset>
+    <div class="seg speed" data-testid="speed" aria-label="Playback speed">
+      <span>Speed</span>
+      <button type="button" [class.on]="store.speed() === 'slow'" (click)="store.speed.set('slow')">Slow</button>
+      <button type="button" [class.on]="store.speed() === 'normal'" (click)="store.speed.set('normal')">Normal</button>
+      <button type="button" [class.on]="store.speed() === 'fast'" (click)="store.speed.set('fast')">Fast</button>
+    </div>
 
     <fieldset>
       <legend>Layers</legend>
@@ -125,7 +131,13 @@
   <section class="map-wrap">
     <app-map />
     <div class="legend">
-      <b>{{ store.metric().label }}</b>
+      <b>{{ store.metric().label }}{{ store.metric().hourly ? ' at ' + store.hour() + ':00' : ', ' + periodLabel(store.period()) }}</b>
+      @if (scaleKey().length > 1) {
+        <span class="scale" data-testid="color-scale">
+          @for (c of scaleKey(); track $index) { <i [style.background]="c.color" [title]="c.label"></i> }
+          <small>{{ scaleKey()[0].label }} … {{ scaleKey()[scaleKey().length - 1].label }}+ · same colours {{ store.metric().hourly ? 'all day' : 'every year' }}</small>
+        </span>
+      }
       @if (store.showVehicles() && store.trafficStats(); as t) {
         <span class="traffic" data-testid="traffic-stats">
           @if (t.day; as d) {

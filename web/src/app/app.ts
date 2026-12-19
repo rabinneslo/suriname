@@ -7,7 +7,7 @@ import { MapView } from './map';
 import { BarChart, Bar } from './charts/bar-chart';
 import { Histogram } from './charts/histogram';
 import { LineChart, Series } from './charts/line-chart';
-import { AREA_METRICS, HOURLY_METRICS, SCENARIO_COLOR, SCENARIO_LABEL, formatValue, hourlyValue, periodLabel, sumHourly } from './metrics';
+import { colorClasses, AREA_METRICS, HOURLY_METRICS, SCENARIO_COLOR, SCENARIO_LABEL, formatValue, hourlyValue, periodLabel, sumHourly } from './metrics';
 import { Run, Scenario } from './models';
 import { BIKE_LEVELS, DEST_KINDS, TrafficHour } from './destinations';
 import { CarPlan, dayLines } from './cars';
@@ -117,6 +117,12 @@ export class App {
     return this.store.areas.value().filter((a) => a.level === 'resort')
       .sort((a, b) => Number(b[m.key]) - Number(a[m.key]))
       .map((a) => ({ id: a.area_id, name: a.resort, district: a.district, value: formatValue(Number(a[m.key]), m) }));
+  });
+
+  /** colour classes of the map for the legend */
+  protected readonly scaleKey = computed(() => {
+    const m = this.store.metric();
+    return colorClasses(this.store.colorDomain(), m).map((c) => ({ color: c.color, label: formatValue(c.from, m) }));
   });
 
   protected readonly jamSeries = computed<Series[]>(() => {

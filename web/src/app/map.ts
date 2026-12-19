@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, afterNextRender, computed, effect, inject, signal, viewChild } from '@angular/core';
 import type { Map as MlMap, MapMouseEvent, Popup, GeoJSONSource } from 'maplibre-gl';
 import { Store } from './store';
-import { colorScale, formatValue, hourlyValue, matchExpression, resortColours } from './metrics';
+import { colorScale, formatValue, hourlyValue, matchExpression } from './metrics';
 import { Traffic, TrafficRoad, hourShares, CONFLICT_KM } from './vehicles';
 import { TripsResponse, nearOthers, tripPosition } from './trips';
 import { CarsResponse, carState } from './cars';
@@ -54,7 +54,11 @@ export class MapView implements OnDestroy {
   }
 
   /** colour per resort for an area metric */
-  private readonly resortFill = computed(() => resortColours(this.store.areas.value(), this.store.metric()));
+  private readonly resortFill = computed(() => {
+    const m = this.store.metric();
+    const scale = colorScale(this.store.colorDomain(), m);
+    return new Map(this.store.areas.value().filter((a) => a.level === 'resort').map((a) => [a.area_id, scale(Number(a[m.key]))]));
+  });
 
   /** value and colour per district for an hourly metric at the chosen hour */
   readonly districtValues = computed(() => {
@@ -74,7 +78,7 @@ export class MapView implements OnDestroy {
       if (!this.ready() || !this.map) return;
       const map = this.map;
       map.setPaintProperty('resort-fill', 'fill-color', matchExpression('area_id', resortFill) as never);
-      const scale = colorScale([...dv.values()], m);
+      const scale = colorScale(this.store.colorDomain(), m);   // classes over the whole day: colours change with the hour
       map.setPaintProperty('district-fill', 'fill-color', matchExpression('district', new Map([...dv].map(([d, v]) => [d, scale(v)]))) as never);
       map.setLayoutProperty('district-fill', 'visibility', m.hourly ? 'visible' : 'none');
       map.setLayoutProperty('resort-fill', 'visibility', m.hourly || this.store.showDots() ? 'none' : 'visible');

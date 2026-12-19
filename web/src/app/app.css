@@ -67,3 +67,8 @@ h3 { font-size: 13px; margin: 14px 0 4px; }
 .hh .dests { margin: 0; padding-left: 16px; font-size: 12px; }
 .hh .dests small, .hh .car-day { color: #4b5563; }
 .hh .car-day { font-size: 12px; margin: 4px 0; }
+.speed { align-items: center; gap: 4px; font-size: 12px; }
+.speed span { margin-right: 4px; color: #4b5563; }
+.legend .scale { display: flex; align-items: center; flex-wrap: wrap; }
+.legend .scale i { display: inline-block; width: 16px; height: 10px; }
+.legend .scale small { margin-left: 6px; color: #4b5563; }

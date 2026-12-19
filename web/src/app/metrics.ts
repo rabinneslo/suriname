@@ -81,16 +81,35 @@ export function formatValue(v: number | null | undefined, m: Metric): string {
   return m.unit === '%' ? `${s}%` : m.unit ? `${s} ${m.unit}` : s;
 }
 
-/** Colour per id with a quantile scale (7 classes), so skewed metrics (income) still show contrast. */
+function steps(m: Metric): string[] {
+  const interp = m.bad ? interpolateYlOrRd : m.hourly ? interpolateBlues : interpolateViridis;
+  return [0.1, 0.25, 0.4, 0.55, 0.7, 0.85, 1].map((t) => (m.bad || m.hourly ? interp(0.12 + 0.88 * t) : interp(t * 0.95)));
+}
+
+/**
+ * Colour per value with a quantile scale (7 classes), so skewed metrics (income) still show contrast.
+ * `values` set the classes: pass the values of every hour of the day, or of several years, and the colours stay put
+ * while the hour or year changes, so the map shows the change instead of re-ranking each frame.
+ */
 export function colorScale(values: number[], m: Metric): (v: number) => string {
   const vals = values.filter((v) => Number.isFinite(v));
   if (!vals.length) return () => '#d1d5db';
-  const interp = m.bad ? interpolateYlOrRd : m.hourly ? interpolateBlues : interpolateViridis;
-  const steps = [0.1, 0.25, 0.4, 0.55, 0.7, 0.85, 1].map((t) => (m.bad || m.hourly ? interp(0.12 + 0.88 * t) : interp(t * 0.95)));
+  const st = steps(m);
   const lo = Math.min(...vals), hi = Math.max(...vals);
-  if (lo === hi) return () => steps[3];
-  const q = scaleQuantile<string>().domain(vals).range(steps);
+  if (lo === hi) return () => st[3];
+  const q = scaleQuantile<string>().domain(vals).range(st);
   return (v: number) => (Number.isFinite(v) ? q(v) : '#d1d5db');
+}
+
+/** the classes of colorScale for a legend: colour and the lowest value in it */
+export function colorClasses(values: number[], m: Metric): { color: string; from: number }[] {
+  const vals = values.filter((v) => Number.isFinite(v));
+  if (!vals.length) return [];
+  const st = steps(m);
+  const lo = Math.min(...vals), hi = Math.max(...vals);
+  if (lo === hi) return [{ color: st[3], from: lo }];
+  const q = scaleQuantile<string>().domain(vals).range(st);
+  return [{ color: st[0], from: lo }, ...q.quantiles().map((x, i) => ({ color: st[i + 1], from: x }))];
 }
 
 /** MapLibre 'match' expression: ['match', ['get', prop], id1, colour1, ..., fallback] */
@@ -102,9 +121,10 @@ export function matchExpression(prop: string, colours: Map<string, string>, fall
   return e;
 }
 
-export function resortColours(rows: AreaRow[], m: Metric): Map<string, string> {
+/** colour per resort; `domain` (other years' rows) fixes the classes so colours change from year to year */
+export function resortColours(rows: AreaRow[], m: Metric, domain: AreaRow[] = []): Map<string, string> {
   const resorts = rows.filter((r) => r.level === 'resort');
-  const scale = colorScale(resorts.map((r) => Number(r[m.key])), m);
+  const scale = colorScale(areaDomain([...rows, ...domain], m), m);
   return new Map(resorts.map((r) => [r.area_id, scale(Number(r[m.key]))]));
 }
 
@@ -114,3 +134,8 @@ export function sortPeriods(ps: string[]): string[] {
 }
 
 export const periodLabel = (p: string): string => (p === 'Baseline' ? '2026' : p);
+
+/** resort values of an area metric, for colour classes */
+export function areaDomain(rows: AreaRow[], m: Metric): number[] {
+  return rows.filter((r) => r.level === 'resort').map((r) => Number(r[m.key]));
+}

@@ -25,7 +25,7 @@ describe('App', () => {
     await settle();
     http.expectOne('/api/runs/2/periods').flush(['Baseline', '2027']);
     await settle();
-    http.expectOne((r) => r.url === '/api/runs/2/areas').flush([
+    http.expectOne((r) => r.url === '/api/runs/2/areas' && r.params.get('period') === 'Baseline').flush([
       { level: 'national', area_id: 'Suriname', households: 171715, persons: 627176, median_inc_pp: 6000, poverty_pct: 17.1, unemployment_pct: 8, kwh_month: 400 },
     ]);
     http.match(() => true).forEach((r) => r.flush([]));

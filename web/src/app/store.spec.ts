@@ -36,7 +36,7 @@ describe('Store', () => {
     await flush();
     expect(store.periods()).toEqual(['Baseline', '2027']);
     expect(store.period()).toBe('Baseline');
-    const areas = http.expectOne((r) => r.url === '/api/runs/8/areas');
+    const areas = http.expectOne((r) => r.url === '/api/runs/8/areas' && r.params.get('period') === 'Baseline');
     expect(areas.request.params.get('period')).toBe('Baseline');
   });
 
