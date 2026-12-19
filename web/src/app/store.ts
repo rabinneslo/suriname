@@ -22,6 +22,7 @@ function keepLast<T>(r: HttpResourceRef<T>, empty: T) {
 /** milliseconds per step when playing years and hours, by speed */
 export const YEAR_MS = { slow: 5000, normal: 2500, fast: 1000 };
 export const HOUR_MS = { slow: 3000, normal: 1500, fast: 600 };
+import { GoldPolicy, GoldResult, HG_METRIC, withMercury } from './gold';
 
 /** All app state as signals. Data follows the selection automatically (httpResource re-fetches when inputs change). */
 @Injectable({ providedIn: 'root' })
@@ -61,6 +62,8 @@ export class Store {
   readonly play = signal<'off' | 'day' | 'years'>('off');
   /** playback speed of the hour and year bars */
   readonly speed = signal<'slow' | 'normal' | 'fast'>('normal');
+  /** scenario: small-scale gold and mercury, with a policy ('off' hides it) */
+  readonly goldPolicy = signal<GoldPolicy>('off');
 
   readonly metric = computed(() => metricByKey(this.metricKey()));
 
@@ -98,6 +101,14 @@ export class Store {
     return ids.length ? { url: '/api/trend', params: { area_id: this.selectedArea(), runs: ids.join(',') } } : undefined;
   }, { defaultValue: [] });
 
+  /** gold and mercury for the chosen policy (also loaded when the map shows mercury) */
+  readonly gold = httpResource<GoldResult | null>(() => {
+    const policy = this.goldPolicy() === 'off' ? (this.metricKey() === HG_METRIC ? 'none' : null) : this.goldPolicy();
+    return this.runId() && this.periods().length && policy ? { url: `/api/runs/${this.runId()}/gold`, params: { policy, period: this.period() } } : undefined;
+  }, { defaultValue: null });
+  /** area rows plus the mercury share per resort, district and country when the gold scenario is loaded */
+  readonly mapAreas = computed(() => withMercury(this.areas.value(), this.gold.hasValue() ? this.gold.value() : null));
+
   // first and last year: the colour classes of a per-resort map span the whole run, so colours change with the year
   readonly areasFirst = httpResource<AreaRow[]>(
     () => (this.runId() && this.periods().length > 1 && this.period() !== this.periods()[0]
@@ -113,13 +124,15 @@ export class Store {
   readonly colorDomain = computed(() => {
     const m = this.metric();
     if (m.hourly) {
-      const hh = new Map(this.areas.value().filter((a) => a.level === 'district').map((a) => [a.district, a.households]));
+      const hh = new Map(this.mapAreas().filter((a) => a.level === 'district').map((a) => [a.district, a.households]));
       return this.hourly.value().map((r) => hourlyValue(r, m.key, hh.get(r.district) ?? 0));
     }
     const ok = (r: { hasValue(): boolean; value(): AreaRow[] }) => (r.hasValue() ? r.value() : []);
-    return areaDomain([...this.areas.value(), ...ok(this.areasFirst), ...ok(this.areasLast)], m);
+    // mercury comes with the gold scenario for the chosen year only
+    const other = m.key === HG_METRIC ? [] : [...ok(this.areasFirst), ...ok(this.areasLast)];
+    return areaDomain([...this.mapAreas(), ...other], m);
   });
-  readonly areaRow = computed(() => this.areas.value().find((a) => a.area_id === this.selectedArea()) ?? null);
+  readonly areaRow = computed(() => this.mapAreas().find((a) => a.area_id === this.selectedArea()) ?? null);
   readonly nationalRow = computed(() => this.areas.value().find((a) => a.level === 'national') ?? null);
   readonly hasHourly = computed(() => this.hourly.value().length > 0);
   /** every household's trips loaded onto the roads for the chosen hour: jams, busy roads, people at destinations */

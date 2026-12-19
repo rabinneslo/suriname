@@ -191,3 +191,21 @@ def test_every_car_has_a_day_plan(client):
     if again:
         assert one['cars'] == again
     assert client.get(f'/api/runs/{client.run_id}/households/999999999').status_code == 404
+
+
+def test_gold_scenario(client):
+    from app.db import pool
+    with pool.connection() as conn:
+        for y, idx in ((2026, 100.0), (2027, 102.0)):
+            conn.execute('INSERT INTO national_results VALUES (%s, %s, %s)',
+                         (client.run_id, y, json.dumps({'small_scale_gold_activity_idx': idx, 'small_scale_gold_workers': 4500})))
+        conn.execute("""INSERT INTO area_results (run_id, period, level, area_id, district, resort, households, persons)
+                        VALUES (%s, 'Baseline', 'resort', 'Sipaliwini/Test', 'Sipaliwini', 'Test', 100, 1000)""", (client.run_id,))
+    r = client.get(f'/api/runs/{client.run_id}/gold', params={'policy': 'retorts', 'period': '2027'})
+    assert r.status_code == 200
+    g = r.json()
+    assert g['year'] == 2027 and [y['year'] for y in g['years']] == [2026, 2027]
+    assert g['years'][0]['mercury_t'] == 88.0
+    assert g['now']['mercury_t'] < g['today'][1]['mercury_t']
+    assert g['years'][0]['people_exposed'] >= 700
+    assert client.get(f'/api/runs/{client.run_id}/gold', params={'policy': 'magic'}).status_code == 422

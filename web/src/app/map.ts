@@ -57,7 +57,7 @@ export class MapView implements OnDestroy {
   private readonly resortFill = computed(() => {
     const m = this.store.metric();
     const scale = colorScale(this.store.colorDomain(), m);
-    return new Map(this.store.areas.value().filter((a) => a.level === 'resort').map((a) => [a.area_id, scale(Number(a[m.key]))]));
+    return new Map(this.store.mapAreas().filter((a) => a.level === 'resort').map((a) => [a.area_id, scale(Number(a[m.key]))]));
   });
 
   /** value and colour per district for an hourly metric at the chosen hour */
@@ -429,7 +429,7 @@ export class MapView implements OnDestroy {
       title = String(p['district']);
       value = this.districtValues().get(title);
     } else {
-      const row = this.store.areas.value().find((a) => a.area_id === p['area_id']);
+      const row = this.store.mapAreas().find((a) => a.area_id === p['area_id']);
       title = `${p['name']} (${p['district']})`;
       value = row ? Number(row[m.key]) : undefined;
     }

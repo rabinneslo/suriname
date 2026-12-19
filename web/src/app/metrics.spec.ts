@@ -56,6 +56,12 @@ describe('metrics', () => {
     expect(flat(5)).toBe(flat(5));
   });
 
+  it('uses equal steps for mercury, so areas near zero stay pale', () => {
+    const s = colorScale([0.5, 0.6, 0.7, 0.8, 30, 50], metricByKey('hg_high_pct'));
+    expect(s(0.5)).toBe(s(0.8));
+    expect(s(0.5)).not.toBe(s(50));
+  });
+
   it('builds a MapLibre match expression per resort', () => {
     const rows = [
       { level: 'resort', area_id: 'Para/Zanderij', median_inc_pp: 5000 },

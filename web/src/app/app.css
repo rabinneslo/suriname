@@ -76,3 +76,7 @@ h3 { font-size: 13px; margin: 14px 0 4px; }
 .legend .scale i { display: inline-block; width: 16px; height: 10px; }
 .legend .scale small { margin-left: 6px; color: #4b5563; }
 .clock { display: block; font-size: 11px; color: #1d4ed8; margin: 2px 0; }
+.gold { border-top: 1px solid #e5e7eb; margin-top: 8px; padding-top: 4px; font-size: 12px; }
+.gold h3 { color: #a16207; }
+.gold dd small { color: #6b7280; }
+.gold details ul { padding-left: 16px; margin: 4px 0; }

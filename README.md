@@ -34,6 +34,11 @@ web (nginx) ──► api (FastAPI) ──► db (PostgreSQL 17 + PostGIS)
   `/api/runs/{id}/cars?bbox=…` gives every car of the households in view a day plan (`api/app/cars.py`: home-based
   tours from the same hourly trips, parked at the destination in between); `/api/runs/{id}/households/{hh_id}` is one
   household with its destinations and its cars' day. Zoomed in, the map draws every car one to one.
+  `/api/runs/{id}/gold?policy=none|retorts|processing|ban` is the gold-mining and mercury scenario (`api/app/gold.py`):
+  small-scale miners (calibrated to 15,000; the census finds about 6,650), gold, mercury released (88 t a year today),
+  forest cleared and muddy rivers, mercury in river fish (with a lag), health in interior villages that eat that fish
+  (high hair mercury, children's IQ, people needing care) and the government budget (small-scale gold royalties, health
+  care, the policy's cost). Every assumption is listed at the top of the module and returned with the answer.
 * **web**: map coloured by resort (per year) or district (per hour), year bar and hour bar with play, trend per scenario,
   day profile, income histogram, sectors, resort ranking, and a form to start new runs. Roads coloured by how busy they
   are each hour, a list of the worst jams, and schools, hospitals, government, offices, shops, ports and mines as icons
