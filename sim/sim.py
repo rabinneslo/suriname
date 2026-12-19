@@ -27,6 +27,7 @@ import numpy as np, polars as pl
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I leaves the script's folder off sys.path
 import power as P
 import demography as D
+import budget as B
 
 ap = argparse.ArgumentParser()
 ap.add_argument('src'); ap.add_argument('out')
@@ -55,6 +56,7 @@ EXPORT_SECTORS = {'agriculture': 0.6, 'manufacturing': 0.4, 'mining_gold': 1.0}
 LOCAL_SERVICE_SECTORS = ['retail', 'hospitality', 'transport', 'other_services', 'administrative_services']
 LOCAL_SPEND_SHARE = 0.45; LABOUR_SHARE = dict(investment=0.35, services=0.5)                     # GUESS
 GRID_KG_CO2_PER_KWH = 0.45; KG_CO2_PER_LITRE = 2.4                                                # GUESS
+TAX_RECYCLE = 1.0                  # share of the extra tax revenue the state spends like oil money. GUESS
 FUND_REAL_RETURN = 0.03; DEBT_INTEREST = 0.07                                                     # GUESS
 USES = dict(investment=0.40, gov_jobs=0.125, gov_wages=0.125, aov=0.10, child=0.075, social=0.075, power=0.10)
 SCENARIOS = {
@@ -574,6 +576,34 @@ def run(key, sc, base_income_path, want_hours=True):
         if want_hours: emit({'scenario': key, 'kind': 'period', 'period': period, **{k: out_rows[k][n_before[k]:] for k in out_rows}})
         return inc, nat, e, sold, inf, rem, tr
 
+    # ---- the state budget: taxes households pay and what the state pays them (budget.py)
+    pos = pcol('employment_position').astype(object).copy()
+    self_emp = np.isin(pos, ['own_account', 'employer', 'other', 'unpaid_family_worker'])
+    budget = B.Budget(); tax_paid = {}
+    U_inv = sc.get('uses', {}).get('investment', 0.0)
+
+    def budget_year(year, oil_rev, spend, e, sold, inf, rem, tr):
+        inc = e + sold + inf + rem + tr
+        tx = B.household_taxes(earn, ~self_emp, ph, nH, inc, fuel)
+        bn = lambda v: 12 * float((v * w).sum()) / 1e9
+        sub = P.subject_subsidy(kwh) * ongrid
+        # the survey's view of each line (scaled to the budget) and what the oil money adds to it (as it is)
+        model = {'income_tax': bn(tx['income_tax']), 'vat': bn(tx['vat']), 'fuel_excise': bn(tx['fuel_excise']),
+                 'wages': 12 * float(((gov & emp) * earn) @ w[ph]) / 1e9, 'aov': bn(aov0),
+                 'child_allowance': bn(akb0), 'social_assistance': bn(other_tr0), 'electricity_subsidy': bn(sub)}
+        extra = {'aov': bn(aov0 * aov_up), 'child_allowance': bn(kids * child_up), 'social_assistance': bn(social_add),
+                 'electricity_subsidy': bn(power_add)}
+        out = budget.year(model, extra, oil_rev, spend, debt_repaid, DEBT_INTEREST)
+        inv = round(U_inv * spend / 1e9, 2) if sc['oil'] else 0.0      # oil money spent on public works
+        out['budget_oil_investment_srd_bn'] = inv
+        out['budget_spending_srd_bn'] = round(out['budget_spending_srd_bn'] + inv, 2)
+        out['budget_balance_srd_bn'] = round(out['budget_balance_srd_bn'] - inv, 2)
+        out['budget_saved_in_fund_srd_bn'] = round(sc.get('save', 0) * oil_rev / 1e9, 2)
+        out['budget_debt_repaid_srd_bn'] = round(sc.get('debt', 0) * oil_rev / 1e9, 2)
+        tax_paid[year] = out['budget_taxes_paid_by_households_srd_bn']
+        if key == 'no_oil': base_income_path[('tax', year)] = tax_paid[year]
+        return out
+
     def nat_row(year, oil_rev, spend, PT, PN, nat, e, sold, inf, rem, tr):
         pw = w[ph]
         nat_rows.append({'scenario': key, 'scenario_label': sc['label'], 'year': year, 'households': nat['households'], 'persons': nat['persons'],
@@ -595,7 +625,7 @@ def run(key, sc, base_income_path, want_hours=True):
              'solar_investment_usd_mn': round(float((kwp * w).sum()) * 1000 * P.COST_USD_PER_WP / 1e6, 1),
              'battery_households': int(round(((bat > 0) * w).sum())), 'battery_mwh': round(float((bat * w).sum()) / 1000, 1),
              'battery_investment_usd_mn': round(float((bat * w).sum()) * P.BATTERY_USD_PER_KWH / 1e6, 1),
-             **power_stats.get(year, {})})
+             **power_stats.get(year, {}), **budget_year(year, oil_rev, spend, e, sold, inf, rem, tr)})
         if want_hours: emit({'scenario': key, 'kind': 'national', 'year': year, 'row': nat_rows[-1]})
 
     dcode = np.array([DISTRICTS.index(d) for d in district])
@@ -641,6 +671,10 @@ def run(key, sc, base_income_path, want_hours=True):
             fund = fund * (1 + FUND_REAL_RETURN) + sc['save'] * oil_rev
             debt_repaid += sc['debt'] * oil_rev
             spend_new = sc['spend'] * oil_rev + DEBT_INTEREST * debt_repaid
+            # the extra taxes the oil boom brings in (more jobs, higher incomes and spending than without oil, last year)
+            # go back the same way as the oil money
+            if ('tax', t - 1) in base_income_path and (t - 1) in tax_paid:
+                spend_new += TAX_RECYCLE * max(0.0, tax_paid[t - 1] - base_income_path[('tax', t - 1)]) * 1e9
         nonoil_gdp = NONOIL_GDP_2026 * (1 + NONOIL_REAL_WAGE_GROWTH) ** (t - 2026) * (w.sum() / W0)
         app = min(0.25, DUTCH_KAPPA * spend_new / nonoil_gdp)
         PT = 1 / (TRADABLE_SHARE_CPI + (1 - TRADABLE_SHARE_CPI) * (1 + app)); PN = PT * (1 + app)

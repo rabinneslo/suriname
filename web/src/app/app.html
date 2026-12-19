@@ -196,6 +196,14 @@
       <app-line-chart [series]="daySeries()" [xs]="hours.map(String)" [marker]="String(store.hour())" title="Day profile" />
     }
 
+    @if (budgetLines().length) {
+      <h3>State budget {{ periodLabel(store.period()) }} (SRD bn)</h3>
+      <dl class="stats" data-testid="budget">
+        @for (b of budgetLines(); track b[0]) { <dt>{{ b[0] }}</dt><dd>{{ b[1] }}</dd> }
+      </dl>
+      <p class="note">2026 is the budget law (S.B. 2026 no. 82); later years move with the households' incomes, jobs and fuel, and the oil money. See docs/validation.md.</p>
+    }
+
     <h3>Income per person (SRD / month)</h3>
     <app-histogram [bins]="store.incomeBins.value()" />
     <div class="keys"><span><i style="background:#cbd5e1"></i>All households</span><span><i style="background:#dc2626"></i>Poor</span></div>
