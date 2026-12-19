@@ -33,13 +33,13 @@ export class ResponseCache {
       this.entries.set(key, hit);
       return hit.value ? of(hit.value) : hit.pending;
     }
-    // one request for everyone who asks (the clock's prefetch and the resource). When nobody listens any more (the
-    // slider moved on) the request is cancelled; the next one to ask starts it again.
+    // one request for everyone who asks (the clock's prefetch and the resource). It runs to the end even when nobody
+    // listens any more (the clock moved on while the server was still computing), so the answer is there next time.
     const entry: { value?: HttpResponse<unknown>; pending: Observable<HttpEvent<unknown>> } = { pending: EMPTY };
     entry.pending = next(req).pipe(
       filter((e): e is HttpResponse<unknown> => e instanceof HttpResponse),
       tap({ next: (e) => { entry.value = e; }, error: () => this.entries.delete(key) }),
-      shareReplay({ bufferSize: 1, refCount: true }),
+      shareReplay({ bufferSize: 1, refCount: false }),
     );
     this.entries.set(key, entry);
     while (this.entries.size > CACHE_SIZE) this.entries.delete(this.entries.keys().next().value!);
