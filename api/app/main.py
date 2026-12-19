@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field
 
 from .db import pool, fetch_all, fetch_one
 from .events import broadcaster
-from .trips import planner
+from . import trips as trip_planner
+from .traffic import model as traffic_model
 from .validation import SCENARIOS, HOURS, DAY_TYPES, valid_period, valid_years
 
 PERIOD_ORDER = "CASE WHEN period = 'Baseline' THEN '0' ELSE period END"
@@ -181,14 +182,43 @@ def geo_traffic():
         FROM roads WHERE daily_vehicles > 0""")
 
 
-@app.get('/api/runs/{run_id}/trips')
-def trips(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', hour: int = Query(7, ge=0, le=23),
-          limit: int = Query(400, ge=1, le=2000), bbox: str | None = None):
-    """Car trips leaving from homes of car-owning households in this hour, routed over the streets (a sample:
-    one returned trip stands for `per_dot` trips)."""
+@app.get('/api/geo/destinations')
+def geo_destinations():
+    """Schools, hospitals and clinics, government buildings, offices, shops, ports and mines (OpenStreetMap)."""
+    return feature_collection("""SELECT 'Feature' AS type, id,
+        json_build_object('id', id, 'kind', kind, 'sub', sub, 'name', name, 'm2', round(m2)) AS properties,
+        ST_AsGeoJSON(geom, 6)::json AS geometry FROM destinations""")
+
+
+def check_day(period: str, day_type: str) -> None:
     check_period(period)
     if day_type not in DAY_TYPES:
         raise HTTPException(422, f'day_type must be one of {DAY_TYPES}')
+
+
+def traffic_result(run_id: int, period: str, day_type: str):
+    traffic_model.ensure(health()['data_version'])
+    res = traffic_model.result(run_id, period, day_type)
+    if res is None:
+        raise HTTPException(404, 'this run has no hourly results for that year and day type')
+    return res
+
+
+@app.get('/api/runs/{run_id}/traffic')
+def traffic(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', hour: int = Query(7, ge=0, le=23)):
+    """Every household's car and moped trips this hour on the road network: vehicles and v/c per road
+    (roads: [road id, v/c, vehicles per hour]), jams by hour, the worst roads, and people at each destination
+    (destinations: [id, people there this hour, vehicles arriving per day]). The first call for a year takes ~10 s."""
+    check_day(period, day_type)
+    return traffic_model.summary(traffic_result(run_id, period, day_type), hour)
+
+
+@app.get('/api/runs/{run_id}/trips')
+def trips(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', hour: int = Query(7, ge=0, le=23),
+          limit: int = Query(400, ge=1, le=2000), bbox: str | None = None):
+    """Car trips this hour from homes of car-owning households to their own destinations (or back), routed at this
+    hour's speeds (a sample: one returned trip stands for `per_dot` trips)."""
+    check_day(period, day_type)
     box = None
     if bbox:
         try:
@@ -196,14 +226,8 @@ def trips(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', hour
             assert len(box) == 4 and box[0] < box[2] and box[1] < box[3]
         except (ValueError, AssertionError):
             raise HTTPException(422, 'bbox must be west,south,east,north')
-    rows = fetch_all('SELECT district, car_trips FROM hourly_profile WHERE run_id = %s AND period = %s AND day_type = %s AND hour = %s',
-                     (run_id, period, day_type, hour))
-    by_district = {r['district']: float(r['car_trips'] or 0) for r in rows}
-    if not by_district:  # run without hourly results: spread the households' daily car trips evenly
-        by_district = {r['district']: float(r['cars']) * 2.5 / 24 for r in
-                       fetch_all('SELECT district, sum(n_car) AS cars FROM households GROUP BY district')}
-    planner.ensure(health()['data_version'])
-    return planner.plan(by_district, hour, limit=limit, bbox=box)
+    res = traffic_result(run_id, period, day_type)
+    return trip_planner.plan(traffic_model.net(), res, hour, limit=limit, bbox=box)
 
 
 # ------------------------------------------------------------------ vector tiles (Mapbox Vector Tile, straight from PostGIS)

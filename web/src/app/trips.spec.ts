@@ -1,7 +1,7 @@
 import { nearOthers, tripPosition, Trip } from './trips';
 
 const trip = (over: Partial<Trip> = {}): Trip => ({
-  hh_id: 1, to_home: false, zone: 5, depart_min: 10, coords: [[0, 0], [1, 0], [1, 1]], min: [0, 10, 20], ...over,
+  hh_id: 1, to_home: false, purpose: 'work', depart_min: 10, coords: [[0, 0], [1, 0], [1, 1]], min: [0, 10, 20], ...over,
 });
 
 describe('trips', () => {

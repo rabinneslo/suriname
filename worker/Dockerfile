@@ -11,6 +11,7 @@ RUN --mount=type=secret,id=extra_ca \
 COPY population population
 COPY sim sim
 COPY data data
+COPY db db
 COPY worker worker
 WORKDIR /app/worker
 VOLUME /data

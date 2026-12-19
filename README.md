@@ -23,9 +23,15 @@ web (nginx) ──► api (FastAPI) ──► db (PostgreSQL 17 + PostGIS)
   The worker is its own service with a fixed contract (runs table in, result tables + notifications out), so it can be
   swapped without touching the API or the app.
 * **api**: runs, results per period, trends across scenarios, GeoJSON borders, Mapbox vector tiles of households and
-  roads straight from PostGIS (`ST_AsMVT`), and `/api/events` for live updates.
+  roads straight from PostGIS (`ST_AsMVT`), and `/api/events` for live updates. It also holds the traffic model
+  (`api/app/network.py`, `traffic.py`): every household gets fixed destinations (a workplace that fits its main earner's
+  sector, a school, a shop, a clinic, a government office: OpenStreetMap buildings, chosen by size and distance), the
+  run's car and moped trips per district and hour go there over the quickest route, and vehicles per hour against road
+  capacity show busy roads and jams (`/api/runs/{id}/traffic?hour=7`). The first request for a year takes about 10 s.
 * **web**: map coloured by resort (per year) or district (per hour), year bar and hour bar with play, trend per scenario,
-  day profile, income histogram, sectors, resort ranking, and a form to start new runs.
+  day profile, income histogram, sectors, resort ranking, and a form to start new runs. Roads coloured by how busy they
+  are each hour, a list of the worst jams, and schools, hospitals, government, offices, shops, ports and mines as icons
+  (with the people there this hour).
 
 ## Run it
 
@@ -38,7 +44,9 @@ open http://localhost:8080
 The first start builds the population and then simulates three scenarios (2027-2035, hours sampled 3 days a month);
 the map shows each year as it is finished. `docker compose logs -f worker` shows progress.
 Start more runs from the app (or `POST /api/runs {"scenario": "oil_balanced", "hours": "full", "years": "2027-2035"}`).
-`docker compose down -v` wipes the database and starts over. After `data/roads.geojson` changes: `docker compose run --rm worker python -m worker reload-roads`.
+`docker compose down -v` wipes the database and starts over. After `data/roads.geojson` or `data/destinations.geojson` changes: `docker compose run --rm worker python -m worker reload-roads`.
+`python scripts/fetch_destinations.py` downloads the destinations from OpenStreetMap again.
+If port 8080 is taken on your machine, set `WEB_PORT` in `.env` (for example 8090).
 
 On Apple Silicon the PostGIS image runs as amd64 under emulation (there is no arm64 image); the other services are native.
 The repository uses SHA-256 object format: clone with a recent git (2.42+).
@@ -69,6 +77,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs all of these on every pull requ
 | `api/` | FastAPI app |
 | `db/init/` | database schema |
 | `web/` | Angular app, unit tests (`src/**/*.spec.ts`) and Playwright tests (`e2e/`) |
-| `data/` | static map layers (all OSM roads with modelled traffic per day, disputed Tigri area) |
+| `data/` | static map layers (all OSM roads with modelled traffic per day, trip destinations from OSM, disputed Tigri area) |
+| `scripts/` | `fetch_destinations.py`: schools, hospitals, offices, shops, ports, mines from OpenStreetMap |
 
 Model assumptions (oil revenue path, wages, trip rates) are guesses documented in `sim/sim.py` and the project's design doc.

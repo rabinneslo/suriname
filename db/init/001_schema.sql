@@ -120,3 +120,15 @@ CREATE TABLE IF NOT EXISTS zones (
   car_trips_in real NOT NULL,
   geom geometry(Point, 4326) NOT NULL
 );
+
+-- trip destinations from OpenStreetMap (data/destinations.geojson): schools, hospitals and clinics, government buildings,
+-- offices, shops and markets, ports and ferry terminals, mines (gold fields and quarries); m2 = approximate footprint
+CREATE TABLE IF NOT EXISTS destinations (
+  id serial PRIMARY KEY,
+  kind text NOT NULL,
+  sub text,
+  name text,
+  m2 real NOT NULL,
+  osm text,
+  geom geometry(Point, 4326) NOT NULL
+);
