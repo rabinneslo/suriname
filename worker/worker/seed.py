@@ -102,6 +102,22 @@ def load_zones(cur) -> None:
             cp.write_row((zone, d, n, f'SRID=4326;POINT({lon} {lat})'))
 
 
+def apply_schema(cur) -> None:
+    """the schema file only runs on an empty database volume; every statement in it is safe to repeat, so run it on
+    each start: databases created before a table or column was added get it too"""
+    cur.execute((config.ROOT / 'db' / 'init' / '001_schema.sql').read_text())
+
+
+def load_destinations(cur) -> None:
+    bump_data_version(cur)
+    cur.execute('TRUNCATE destinations RESTART IDENTITY')
+    feats = json.load(open(config.STATIC_DATA / 'destinations.geojson'))['features']
+    with cur.copy('COPY destinations (kind, sub, name, m2, osm, geom) FROM STDIN') as cp:
+        for f in feats:
+            p = f['properties']; lon, lat = f['geometry']['coordinates']
+            cp.write_row((p['kind'], p.get('sub'), p.get('name') or None, p['m2'], p.get('osm') or None, f'SRID=4326;POINT({lon} {lat})'))
+
+
 def queue_default_runs(cur) -> None:
     cur.execute('SELECT count(*) FROM runs')
     if cur.fetchone()[0]:
@@ -116,6 +132,7 @@ def reload_roads() -> None:
     with connect() as conn, conn.cursor() as cur:
         load_roads(cur)
         load_zones(cur)
+        load_destinations(cur)
         conn.commit()
         log('roads and trip destinations reloaded')
 
@@ -127,16 +144,14 @@ def reload_households() -> None:
         log('households reloaded')
 
 
-def upgrade_schema(cur) -> None:
-    """Apply db/init/001_schema.sql again: every statement in it is idempotent, so databases made before a column or
-    table was added get it (the init folder only runs on an empty volume)."""
-    if config.SCHEMA_SQL.exists():
-        cur.execute(config.SCHEMA_SQL.read_text())
-
-
 def seed(force: bool = False) -> None:
     with connect() as conn, conn.cursor() as cur:
-        upgrade_schema(cur); conn.commit()
+        apply_schema(cur)
+        cur.execute('SELECT count(*) FROM destinations')
+        if not cur.fetchone()[0]:
+            load_destinations(cur)
+            log('loaded trip destinations (schools, shops, offices, ...)')
+        conn.commit()
         cur.execute("SELECT value FROM app_meta WHERE key = 'seeded'")
         if cur.fetchone() and not force:
             log('database already seeded')

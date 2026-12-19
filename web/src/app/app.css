@@ -55,3 +55,13 @@ h3 { font-size: 13px; margin: 14px 0 4px; }
 .legend i.dot.sun { background: #facc15; box-shadow: 0 0 0 1px #a16207; }
 .panel .verdict { font-weight: 600; margin: 6px 0; line-height: 1.35; }
 .panel .note { color: #6b7280; font-size: 11px; line-height: 1.35; margin: 4px 0 12px; }
+.kinds { display: flex; flex-wrap: wrap; gap: 4px; }
+.kinds button { font-size: 11px; padding: 1px 6px; border: 1.5px solid #d1d5db; border-radius: 10px; background: #fff; opacity: 0.45; }
+.kinds button.on { opacity: 1; }
+.legend i.line { display: inline-block; width: 14px; height: 4px; border-radius: 2px; margin: 0 3px 0 6px; vertical-align: 2px; }
+.jams .note { font-size: 11px; color: #6b7280; margin: 4px 0 0; }
+.jams .big small { font-size: 13px; font-weight: 400; color: #4b5563; }
+.jams .ranking li span { white-space: nowrap; padding-left: 6px; }
+.bike { border-top: 1px solid #e5e7eb; margin-top: 8px; padding-top: 4px; font-size: 12px; }
+.bike h3 { color: #15803d; }
+.bike dd small { color: #6b7280; }

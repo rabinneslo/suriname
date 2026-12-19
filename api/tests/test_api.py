@@ -89,17 +89,33 @@ def test_traffic_layer(client):
         assert f['properties']['daily_vehicles'] > 0 and f['geometry']['type'] == 'LineString'
 
 
+def seeded(*tables: str) -> bool:
+    from app.db import fetch_one
+    return all(fetch_one(f'SELECT 1 AS x FROM {t} LIMIT 1') for t in tables)
+
+
+def test_destinations_layer(client):
+    fc = client.get('/api/geo/destinations').json()
+    assert fc['type'] == 'FeatureCollection'
+    if not seeded('destinations'):
+        pytest.skip('database not seeded')
+    kinds = {f['properties']['kind'] for f in fc['features']}
+    assert {'school', 'hospital', 'shop'} <= kinds
+    assert all(f['geometry']['type'] == 'Point' and f['properties']['m2'] > 0 for f in fc['features'][:20])
+
+
 def test_trips_from_car_owning_homes(client):
     from app.db import fetch_one
-    if not fetch_one("SELECT 1 AS x FROM households WHERE n_car > 0 LIMIT 1") or not fetch_one('SELECT 1 AS x FROM zones LIMIT 1'):
+    if not seeded('households', 'destinations', 'roads'):
         pytest.skip('database not seeded')
     d = client.get(f'/api/runs/{client.run_id}/trips', params={'hour': 7, 'limit': 50}).json()
     assert 0 < len(d['trips']) <= 50 and d['per_dot'] > 0
     for t in d['trips'][:10]:
         assert len(t['coords']) == len(t['min']) >= 2
         assert t['min'] == sorted(t['min']) and 0 <= t['depart_min'] <= 60
-        row = fetch_one('SELECT n_car FROM households WHERE hh_id = %s', (t['hh_id'],))
-        assert row['n_car'] > 0  # only households that own a car drive
+        assert t['purpose'] in ('work', 'school', 'shop', 'health', 'gov') and t['dest']['kind']
+        row = fetch_one('SELECT n_car, district FROM households WHERE hh_id = %s', (t['hh_id'],))
+        assert row['n_car'] > 0 and row['district'] == 'Para'  # only car owners, only where the run has trips
     assert client.get(f'/api/runs/{client.run_id}/trips', params={'bbox': '1,2,3'}).status_code == 422
 
 
@@ -118,3 +134,38 @@ def test_solar_tiles_and_scenario(client):
     assert r.status_code == 201 and r.json()['label'].endswith('rooftop solar')
     with pool.connection() as conn:
         conn.execute("UPDATE runs SET label = 'api-test', status = 'failed' WHERE id = %s", (r.json()['id'],))
+
+
+def test_traffic_jams_per_hour(client):
+    if not seeded('households', 'destinations', 'roads'):
+        pytest.skip('database not seeded')
+    d = client.get(f'/api/runs/{client.run_id}/traffic', params={'hour': 7}).json()
+    assert len(d['hours']) == 24 and d['hour'] == 7
+    assert d['roads'], 'the 120 car trips in Para use some roads'
+    ids = [r[0] for r in d['roads']]
+    assert len(ids) == len(set(ids)) and all(r[1] >= 0 and r[2] >= 1 for r in d['roads'])
+    # 120 trips spread over Para do not jam anything; no traffic at other hours
+    assert d['jam_km'] == 0 and all(h['jam_km'] == 0 for h in d['hours'])
+    assert sum(x[2] for x in d['destinations']) > 0      # vehicles arriving somewhere
+    assert client.get(f'/api/runs/{client.run_id}/traffic', params={'period': '2030'}).status_code == 404
+
+
+def test_cycle_paths_move_trips_to_bikes(client):
+    if not seeded('households', 'destinations', 'roads'):
+        pytest.skip('database not seeded')
+    d = client.get(f'/api/runs/{client.run_id}/traffic', params={'hour': 7, 'bike': 'all'}).json()
+    b, today = d['bike'], d['today']
+    assert 0 < b['car_trips_to_bike'] < b['car_trips_today'] and b['new_cyclists'] > 0
+    assert 0 < b['mortality_risk_lower_pct'] <= 45 and b['co2_saved_tonnes_year'] >= 0
+    # fewer vehicles on the road, never more
+    veh_bike = sum(r[2] for r in d['roads'])
+    veh_today = sum(r[2] for r in client.get(f'/api/runs/{client.run_id}/traffic', params={'hour': 7}).json()['roads'])
+    assert veh_bike <= veh_today and len(today['hours']) == 24
+    assert client.get(f'/api/runs/{client.run_id}/traffic', params={'bike': 'everywhere'}).status_code == 422
+
+
+def test_shift_share_by_distance():
+    from app.bikes import shift_share
+    import numpy as np
+    s = shift_share(np.array([1.0, 4.0, 7.0, 10.0, 30.0]))
+    assert list(s) == sorted(s, reverse=True) and s[0] > 0.2 and s[-1] < 0.02

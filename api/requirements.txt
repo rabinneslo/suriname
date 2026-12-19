@@ -3,3 +3,4 @@ uvicorn[standard]>=0.50,<1
 psycopg[binary,pool]>=3.3,<4
 numpy>=2,<3
 scipy>=1.14,<2
+numba>=0.68

@@ -1,8 +1,9 @@
-/** Car trips from home (from /api/runs/{id}/trips): position along the route at a given minute, and close encounters. */
+/** Car trips from home to the household's own destination (from /api/runs/{id}/trips): position along the route at a given minute, and close encounters. */
 export interface Trip {
   hh_id: number;
   to_home: boolean;
-  zone: number;
+  purpose?: 'work' | 'school' | 'shop' | 'health' | 'gov';
+  dest?: { kind: string; name: string; id: number };
   depart_min: number;   // minute within the hour the car leaves
   coords: [number, number][];
   min: number[];        // minutes since departure at each coordinate

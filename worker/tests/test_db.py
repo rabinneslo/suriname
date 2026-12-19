@@ -62,8 +62,8 @@ def test_seeded_layers_present(cur):
 
 def test_store_solar_households_and_schema_upgrade(cur):
     from worker.runner import store_line
-    from worker.seed import upgrade_schema
-    upgrade_schema(cur)            # idempotent on a database that already has every table and column
+    from worker.seed import apply_schema
+    apply_schema(cur)            # idempotent on a database that already has every table and column
     run = make_run(cur, 'oil_balanced_solar')
     store_line(cur, run, {'kind': 'solar', 'year': 2026, 'hh_ids': [11, 12]})
     store_line(cur, run, {'kind': 'solar', 'year': 2029, 'hh_ids': [13]})

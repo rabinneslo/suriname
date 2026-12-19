@@ -1,9 +1,10 @@
-import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
+import { Injectable, computed, effect, inject, linkedSignal, signal, untracked } from '@angular/core';
 import { HttpClient, httpResource } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { AreaRow, DayType, HourlyRow, IncomeBin, NationalRow, Run, Scenario, SectorRow, SimEvent, TrendRow } from './models';
 import { EventsService } from './events.service';
 import { metricByKey, sortPeriods } from './metrics';
+import { BikeLevel, DEST_KINDS, TrafficSummary } from './destinations';
 
 /** All app state as signals. Data follows the selection automatically (httpResource re-fetches when inputs change). */
 @Injectable({ providedIn: 'root' })
@@ -28,7 +29,12 @@ export class Store {
   readonly carMode = signal<'homes' | 'roads'>('homes');
   /** live numbers from the moving-traffic layer on the map */
   readonly trafficStats = signal<{ perDot: number; cars: number; mopeds: number; walkers: number; passings: number; close: number; speedFree: number; speedMixed: number; tripsHour?: number; tripPerDot?: number; tripCars?: number } | null>(null);
-  readonly roads = signal<'off' | 'network' | 'traffic'>('network');
+  readonly roads = signal<'off' | 'network' | 'traffic' | 'jams'>('jams');
+  /** schools, hospitals, offices, ... as icons on the map, and which kinds */
+  readonly showDestinations = signal(true);
+  readonly destKinds = signal<string[]>(DEST_KINDS.map((k) => k.key));
+  /** scenario: separated cycle paths (some car and moped trips switch to a bike) */
+  readonly bike = signal<BikeLevel>('none');
   readonly playing = signal(false);
   readonly hourPlaying = signal(false);
 
@@ -71,6 +77,16 @@ export class Store {
   readonly areaRow = computed(() => this.areas.value().find((a) => a.area_id === this.selectedArea()) ?? null);
   readonly nationalRow = computed(() => this.areas.value().find((a) => a.level === 'national') ?? null);
   readonly hasHourly = computed(() => this.hourly.value().length > 0);
+  /** every household's trips loaded onto the roads for the chosen hour: jams, busy roads, people at destinations */
+  readonly traffic = httpResource<TrafficSummary | null>(
+    () => (this.runId() && this.hasHourly() ? { url: `/api/runs/${this.runId()}/traffic`, params: { period: this.period(), day_type: this.dayType(), hour: this.hour(), bike: this.bike() } } : undefined),
+    { defaultValue: null },
+  );
+  /** the last traffic answer, kept while the next hour loads (so the map does not flash) */
+  readonly trafficNow = linkedSignal<TrafficSummary | null, TrafficSummary | null>({
+    source: () => (this.traffic.hasValue() ? this.traffic.value() : null),
+    computation: (v, prev) => v ?? (this.hasHourly() ? prev?.value ?? null : null),
+  });
   readonly activeRuns = computed(() => this.runs.value().filter((r) => r.status === 'running' || r.status === 'queued'));
 
   /** district of the selected area ('' for the whole country) */

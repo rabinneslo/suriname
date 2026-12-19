@@ -10,6 +10,7 @@ import { LineChart, Series } from './charts/line-chart';
 import { AREA_METRICS, HOURLY_METRICS, SCENARIO_COLOR, SCENARIO_LABEL, formatValue, hourlyValue, periodLabel, sumHourly } from './metrics';
 import { Run, Scenario } from './models';
 import { POWER_COLORS, peakSeries, powerStats, powerYears, priceStats, rowFor, verdict } from './power';
+import { BIKE_LEVELS, DEST_KINDS, TrafficHour } from './destinations';
 
 @Component({
   selector: 'app-root',
@@ -30,6 +31,8 @@ export class App {
   protected readonly periodLabel = periodLabel;
   protected readonly hours = Array.from({ length: 24 }, (_, i) => i);
   protected readonly Math = Math;
+  protected readonly destKinds = DEST_KINDS;
+  protected readonly bikeLevels = BIKE_LEVELS;
   protected readonly String = String;
 
   // new-run form
@@ -123,8 +126,24 @@ export class App {
       .map((a) => ({ id: a.area_id, name: a.resort, district: a.district, value: formatValue(Number(a[m.key]), m) }));
   });
 
+  protected readonly jamSeries = computed<Series[]>(() => {
+    const t = this.store.trafficNow();
+    const hrs = t?.hours ?? [];
+    return [
+      ...(t?.today ? [{ name: 'km in a jam today', color: '#9ca3af', points: t.today.hours.map((h) => ({ x: String(h.hour), y: h.jam_km })) }] : []),
+      { name: 'km busy', color: '#f97316', points: hrs.map((h) => ({ x: String(h.hour), y: h.busy_km })) },
+      { name: 'km in a jam', color: '#dc2626', points: hrs.map((h) => ({ x: String(h.hour), y: h.jam_km })) },
+    ];
+  });
+
   constructor() {
     this.events.connect();
+  }
+
+  protected sumDelay(hours: TrafficHour[]): number { return hours.reduce((a, h) => a + h.delay_hours, 0); }
+
+  protected toggleKind(key: string): void {
+    this.store.destKinds.update((ks) => (ks.includes(key) ? ks.filter((k) => k !== key) : [...ks, key]));
   }
 
   protected selectArea(id: string): void {

@@ -4,6 +4,7 @@ import { Store } from './store';
 import { colorScale, formatValue, hourlyValue, matchExpression, periodLabel, resortColours } from './metrics';
 import { Traffic, TrafficRoad, hourShares, CONFLICT_KM } from './vehicles';
 import { TripsResponse, nearOthers, tripPosition } from './trips';
+import { BIKE_CLASSES, DEST_KEY_EXPR, DEST_KIND, DEST_KINDS, badge, destKey, vcLabel } from './destinations';
 
 /** guess: people walking or cycling on the road per car trip (the simulation has no walking trips yet) */
 const WALK_PER_CAR_TRIP = 0.3;
@@ -37,6 +38,8 @@ export class MapView implements OnDestroy {
   private frame = 0;
   private simHours = 0;
   private lastTick = 0;
+  /** people there this hour and vehicles arriving per day, per destination id (for the hover box) */
+  private readonly destPeople = new Map<number, [number, number]>();
   /** bumped when the map stops moving, so dots are placed for the new view */
   private readonly view = signal(0);
 
@@ -81,9 +84,17 @@ export class MapView implements OnDestroy {
       this.map.setLayoutProperty('roads', 'visibility', roads === 'off' ? 'none' : 'visible');
       this.map.setPaintProperty('roads', 'line-color', (roads === 'traffic'
         ? ['interpolate', ['linear'], ['coalesce', ['get', 'daily_vehicles'], 0], 0, '#fde68a', 5000, '#f59e0b', 15000, '#dc2626', 30000, '#7f1d1d']
-        : '#374151') as never);
+        : roads === 'jams'
+          // v/c this hour from the traffic model: grey = no modelled traffic, green free, yellow, orange busy, red jam
+          ? ['step', ['coalesce', ['feature-state', 'vc'], -1], '#9ca3af', 0, '#4ade80', 0.5, '#facc15', 0.8, '#f97316', 1, '#dc2626', 1.5, '#7f1d1d']
+          : '#374151') as never);
       this.map.setPaintProperty('roads', 'line-width', (roads === 'traffic'
         ? ['interpolate', ['linear'], ['coalesce', ['get', 'daily_vehicles'], 0], 0, 0.6, 30000, 5]
+        : roads === 'jams'
+          ? ['interpolate', ['linear'], ['zoom'],
+              8, ['step', ['coalesce', ['feature-state', 'vc'], -1], 0.5, 0.8, 1.5, 1, 2.5],
+              13, ['step', ['coalesce', ['feature-state', 'vc'], -1], 1, 0.5, 2, 0.8, 3.5, 1, 5],
+              17, ['step', ['coalesce', ['feature-state', 'vc'], -1], 3, 0.5, 5, 0.8, 8, 1, 11]]
         : ['interpolate', ['linear'], ['zoom'], 6, 0.7, 12, ['match', ['get', 'class'], ['residential', 'service', 'track', 'living_street', 'unclassified'], 1.2, 2], 16, ['match', ['get', 'class'], ['residential', 'service', 'track', 'living_street', 'unclassified'], 3, 5], 18, ['match', ['get', 'class'], ['residential', 'service', 'track', 'living_street', 'unclassified'], 6, 9]]) as never);
     });
     // background photo or street map; the colour layers turn see-through over it
@@ -135,7 +146,7 @@ export class MapView implements OnDestroy {
       const bbox = [b.getWest() - mx, b.getSouth() - my, b.getEast() + mx, b.getNorth() + my].map((x) => x.toFixed(4)).join(',');
       this.tripsAbort?.abort();
       const ctl = (this.tripsAbort = new AbortController());
-      const q = new URLSearchParams({ period, day_type: day, hour: String(hour), limit: '400', bbox });
+      const q = new URLSearchParams({ period, day_type: day, hour: String(hour), limit: '400', bbox, bike: this.store.bike() });
       fetch(`${window.location.origin}/api/runs/${runId}/trips?${q}`, { signal: ctl.signal })
         .then((r) => (r.ok ? r.json() : null))
         .then((d: TripsResponse | null) => { if (!ctl.signal.aborted) this.trips.set(d); })
@@ -148,6 +159,39 @@ export class MapView implements OnDestroy {
       this.map.setLayoutProperty('solar', 'visibility', show && runId ? 'visible' : 'none');
       if (!runId) return;
       (this.map.getSource('solar') as VectorTileSource | undefined)?.setTiles([`${window.location.origin}/api/tiles/solar/{z}/{x}/{y}.pbf?run=${runId}&year=${year}`]);
+    });
+    // busy roads and jams this hour (feature state per road), and people at each destination
+    effect(() => {
+      const t = this.store.trafficNow();
+      if (!this.ready() || !this.map) return;
+      const map = this.map;
+      map.removeFeatureState({ source: 'roads', sourceLayer: 'roads' });
+      map.removeFeatureState({ source: 'destinations' });
+      this.destPeople.clear();
+      if (!t) return;
+      for (const [id, vc, veh] of t.roads) map.setFeatureState({ source: 'roads', sourceLayer: 'roads', id }, { vc, veh });
+      for (const [id, people, arrive] of t.destinations) {
+        map.setFeatureState({ source: 'destinations', id }, { people });
+        this.destPeople.set(id, [people, arrive]);
+      }
+    });
+    // cycle paths of the scenario: a green dashed line beside the road
+    effect(() => {
+      const level = this.store.bike();
+      if (!this.ready() || !this.map) return;
+      this.map.setLayoutProperty('cycle-paths', 'visibility', level === 'none' ? 'none' : 'visible');
+      const classes = level === 'none' ? null : BIKE_CLASSES[level];
+      this.map.setFilter('cycle-paths', (classes ? ['in', ['get', 'class'], ['literal', classes]] : null) as never);
+    });
+    effect(() => {
+      const on = this.store.showDestinations();
+      const kinds = this.store.destKinds();
+      if (!this.ready() || !this.map) return;
+      const filter = ['in', DEST_KEY_EXPR, ['literal', kinds]];
+      for (const id of ['destinations', 'dest-crowd']) {
+        this.map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+        this.map.setFilter(id, filter as never);
+      }
     });
     effect(() => {
       const sel = this.store.selectedArea();
@@ -173,14 +217,15 @@ export class MapView implements OnDestroy {
         container: this.box().nativeElement,
         bounds: SURINAME_BOUNDS,
         maxZoom: 20,
-        attributionControl: { compact: true, customAttribution: 'Borders: OCHA COD-AB · Roads, buildings: © OpenStreetMap contributors' },
+        attributionControl: { compact: true, customAttribution: 'Borders: OCHA COD-AB · Roads, buildings, destinations: © OpenStreetMap contributors' },
         style: {
           version: 8,
           sources: {
             resorts: { type: 'geojson', data: `${origin}/api/geo/resorts?v=${v}`, promoteId: 'area_id' },
             districts: { type: 'geojson', data: `${origin}/api/geo/districts?v=${v}` },
             disputed: { type: 'geojson', data: `${origin}/api/geo/disputed` },
-            roads: { type: 'vector', tiles: [`${origin}/api/tiles/roads/{z}/{x}/{y}.pbf?v=${v}`], minzoom: 4, maxzoom: 14 },
+            roads: { type: 'vector', tiles: [`${origin}/api/tiles/roads/{z}/{x}/{y}.pbf?v=${v}`], minzoom: 4, maxzoom: 14, promoteId: { roads: 'id' } },
+            destinations: { type: 'geojson', data: `${origin}/api/geo/destinations?v=${v}`, promoteId: 'id' },
             satellite: {
               type: 'raster', tileSize: 256, maxzoom: 19,
               tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
@@ -251,6 +296,32 @@ export class MapView implements OnDestroy {
                 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#dc2626', 'circle-stroke-width': 1, 'circle-stroke-opacity': 0.8,
               },
             },
+            {
+              id: 'cycle-paths', type: 'line', source: 'roads', 'source-layer': 'roads', minzoom: 10, layout: { visibility: 'none' },
+              paint: {
+                'line-color': '#15803d', 'line-dasharray': [1.5, 1],
+                'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1, 15, 2, 18, 3],
+                'line-offset': ['interpolate', ['linear'], ['zoom'], 10, 2, 15, 5, 18, 10],
+              },
+            },
+            {
+              // crowd: a soft disc that grows with the people there this hour
+              id: 'dest-crowd', type: 'circle', source: 'destinations', minzoom: 9,
+              paint: {
+                'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, ['*', 0.35, ['sqrt', ['coalesce', ['feature-state', 'people'], 0]]], 15, ['*', 1.6, ['sqrt', ['coalesce', ['feature-state', 'people'], 0]]]],
+                'circle-color': ['match', DEST_KEY_EXPR, ...DEST_KINDS.flatMap((k) => [k.key, k.color]), '#6b7280'] as never,
+                'circle-opacity': 0.18, 'circle-stroke-width': 0,
+              },
+            },
+            {
+              id: 'destinations', type: 'symbol', source: 'destinations',
+              layout: {
+                'icon-image': ['concat', 'dest-', DEST_KEY_EXPR] as never,
+                'icon-size': ['interpolate', ['linear'], ['zoom'], 6, 0.4, 11, 0.6, 14, 0.85, 17, 1.1],
+                'icon-allow-overlap': ['step', ['zoom'], false, 15, true] as never,
+                'symbol-sort-key': ['match', DEST_KEY_EXPR, ...DEST_KINDS.flatMap((k) => [k.key, k.rank]), 9] as never,
+              },
+            },
             { id: 'resort-selected', type: 'line', source: 'resorts', filter: ['==', ['get', 'area_id'], ''], paint: { 'line-color': '#111827', 'line-width': 2.5 } },
           ],
         },
@@ -264,6 +335,14 @@ export class MapView implements OnDestroy {
     map.addControl(new ml.NavigationControl({ showCompass: false }), 'top-right');
     map.addControl(new ml.ScaleControl({ unit: 'metric' }), 'bottom-left');
     this.popup = new ml.Popup({ closeButton: false, closeOnClick: false, maxWidth: '260px' });
+    for (const k of DEST_KINDS) {
+      const img = badge(k);
+      if (img) map.addImage(`dest-${k.key}`, img, { pixelRatio: 2 });
+    }
+    map.on('mousemove', 'destinations', (e) => this.hoverDestination(e));
+    map.on('mouseleave', 'destinations', () => { this.popup?.remove(); map.getCanvas().style.cursor = ''; });
+    map.on('mousemove', 'roads', (e) => this.hoverRoad(e));
+    map.on('mouseleave', 'roads', () => { if (this.store.roads() === 'jams') this.popup?.remove(); });
     map.on('load', () => {
       this.ready.set(true);
       map.flyTo({ center: PARAMARIBO, zoom: 6.4, duration: 0 });
@@ -282,6 +361,9 @@ export class MapView implements OnDestroy {
   private hover(e: MapMouseEvent & { features?: { properties: Record<string, unknown> }[] }): void {
     const p = e.features?.[0]?.properties;
     if (!p || !this.map || !this.popup) return;
+    // a building or a coloured road under the mouse has its own box
+    const over = [this.store.showDestinations() ? 'destinations' : '', this.store.roads() === 'jams' ? 'roads' : ''].filter(Boolean);
+    if (over.length && this.map.queryRenderedFeatures(e.point, { layers: over }).some((f) => f.layer.id === 'destinations' || f.state?.['vc'] !== undefined)) return;
     const m = this.store.metric();
     let title: string, value: number | undefined;
     if (m.hourly) {
@@ -298,6 +380,43 @@ export class MapView implements OnDestroy {
     b.textContent = title;
     el.append(b, document.createElement('br'), `${m.label}: ${value === undefined ? 'no households' : formatValue(value, m)}`);
     this.popup.setLngLat(e.lngLat).setDOMContent(el).addTo(this.map);
+  }
+
+  private hoverDestination(e: MapMouseEvent & { features?: { id?: string | number; properties: Record<string, unknown> }[] }): void {
+    const f = e.features?.[0];
+    if (!f || !this.map || !this.popup) return;
+    const p = f.properties;
+    const kind = DEST_KIND.get(destKey(String(p['kind']), p['sub'] as string));
+    const [people, arrive] = this.destPeople.get(Number(p['id'])) ?? [0, 0];
+    this.map.getCanvas().style.cursor = 'pointer';
+    const el = document.createElement('div');
+    const b = document.createElement('b');
+    b.textContent = `${kind?.icon ?? ''} ${p['name'] || kind?.label || p['kind']}`;
+    const lines = [`${kind?.label ?? p['kind']}${p['sub'] && p['sub'] !== p['kind'] ? ` (${String(p['sub']).replace(/_/g, ' ')})` : ''}`];
+    if (this.store.trafficNow()) {
+      lines.push(`About ${people.toLocaleString('en-US')} people here at ${this.store.hour()}:00`);
+      lines.push(`${arrive.toLocaleString('en-US')} cars and mopeds arrive per day`);
+    }
+    el.append(b);
+    for (const l of lines) el.append(document.createElement('br'), l);
+    this.popup.setLngLat(e.lngLat).setDOMContent(el).addTo(this.map);
+  }
+
+  private hoverRoad(e: MapMouseEvent & { features?: { state?: Record<string, unknown>; properties: Record<string, unknown> }[] }): void {
+    if (this.store.roads() !== 'jams' || !this.map || !this.popup) return;
+    const f = e.features?.[0];
+    const vc = Number(f?.state?.['vc'] ?? NaN), veh = Number(f?.state?.['veh'] ?? 0);
+    if (!f || !Number.isFinite(vc)) return;
+    const el = document.createElement('div');
+    const b = document.createElement('b');
+    b.textContent = String(f.properties['name'] || f.properties['class'] || 'Road');
+    el.append(b, document.createElement('br'), `${vcLabel(vc)} at ${this.store.hour()}:00: ${veh.toLocaleString('en-US')} vehicles an hour, ${Math.round(vc * 100)}% of capacity`);
+    this.popup.setLngLat(e.lngLat).setDOMContent(el).addTo(this.map);
+  }
+
+  /** fly to a point (used by the list of jammed roads) */
+  flyTo(lon: number, lat: number): void {
+    this.map?.flyTo({ center: [lon, lat], zoom: 14 });
   }
 
   /** zoom to an area (used by the ranking list) */
