@@ -167,6 +167,15 @@ def geo_disputed():
         ST_AsGeoJSON(geom, 5)::json AS geometry FROM disputed""")
 
 
+@app.get('/api/geo/traffic')
+def geo_traffic():
+    """Roads with modelled vehicles per day, for the moving-vehicle layer (simplified, about 0.5 MB)."""
+    return feature_collection("""SELECT 'Feature' AS type,
+        json_build_object('id', id, 'class', class, 'daily_vehicles', round(daily_vehicles), 'congestion', congestion) AS properties,
+        ST_AsGeoJSON(ST_SimplifyPreserveTopology(geom, 0.0001), 5)::json AS geometry
+        FROM roads WHERE daily_vehicles > 0""")
+
+
 # ------------------------------------------------------------------ vector tiles (Mapbox Vector Tile, straight from PostGIS)
 TILE_SQL = {
     # below zoom 13 every n-th household only, so a tile stays small (Paramaribo holds half the country)

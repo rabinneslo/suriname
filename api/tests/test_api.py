@@ -80,3 +80,10 @@ def test_vector_tiles(client):
     assert r.status_code == 200 and r.headers['content-type'] == 'application/vnd.mapbox-vector-tile'
     assert client.get('/api/tiles/nope/1/0/0.pbf').status_code == 404
     assert client.get('/api/tiles/roads/2/9/0.pbf').status_code == 400
+
+
+def test_traffic_layer(client):
+    fc = client.get('/api/geo/traffic').json()
+    assert fc['type'] == 'FeatureCollection'
+    for f in fc['features'][:5]:
+        assert f['properties']['daily_vehicles'] > 0 and f['geometry']['type'] == 'LineString'

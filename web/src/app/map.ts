@@ -1,7 +1,13 @@
 import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, afterNextRender, computed, effect, inject, signal, viewChild } from '@angular/core';
-import type { Map as MlMap, MapMouseEvent, Popup } from 'maplibre-gl';
+import type { Map as MlMap, MapMouseEvent, Popup, GeoJSONSource } from 'maplibre-gl';
 import { Store } from './store';
 import { colorScale, formatValue, hourlyValue, matchExpression, resortColours } from './metrics';
+import { Traffic, TrafficRoad, hourShares } from './vehicles';
+
+/** guess: people walking or cycling on the road per car trip (the simulation has no walking trips yet) */
+const WALK_PER_CAR_TRIP = 0.3;
+/** 1 second on screen = 1 minute on the road */
+const SIM_HOURS_PER_SECOND = 1 / 60;
 
 const SURINAME_BOUNDS: [number, number, number, number] = [-58.1, 1.8, -53.9, 6.05];
 const PARAMARIBO: [number, number] = [-55.2, 5.83];
@@ -23,6 +29,18 @@ export class MapView implements OnDestroy {
   readonly error = signal('');
   private map?: MlMap;
   private popup?: Popup;
+  private readonly traffic = signal<Traffic | null>(null);
+  private loadingTraffic = false;
+  private frame = 0;
+  private simHours = 0;
+  private lastTick = 0;
+  /** bumped when the map stops moving, so dots are placed for the new view */
+  private readonly view = signal(0);
+
+  private visibleRoads(t: Traffic): Set<number> | undefined {
+    const b = this.map?.getBounds();
+    return b ? t.inBox([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]) : undefined;
+  }
 
   /** colour per resort for an area metric */
   private readonly resortFill = computed(() => resortColours(this.store.areas.value(), this.store.metric()));
@@ -66,6 +84,28 @@ export class MapView implements OnDestroy {
         : ['interpolate', ['linear'], ['zoom'], 6, 0.7, 12, 2]) as never);
     });
     effect(() => {
+      const houses = this.store.showHouses() && !this.store.showDots();
+      const vehicles = this.store.showVehicles();
+      if (!this.ready() || !this.map) return;
+      this.map.setLayoutProperty('houses', 'visibility', houses ? 'visible' : 'none');
+      for (const id of ['vehicles', 'encounters']) this.map.setLayoutProperty(id, 'visibility', vehicles ? 'visible' : 'none');
+      if (vehicles) void this.startTraffic(); else this.stopTraffic();
+    });
+    // re-place road users when the hour, day type or year changes
+    effect(() => {
+      const t = this.traffic();
+      const rows = this.store.hourly.value();
+      const hour = this.store.hour();
+      if (!t) return;
+      const cars = Array.from({ length: 24 }, () => 0), mopeds = Array.from({ length: 24 }, () => 0);
+      for (const r of rows) { cars[r.hour] += r.car_trips; mopeds[r.hour] += r.moped_trips; }
+      const share = rows.length ? hourShares(cars)[hour] : 1 / 24;
+      const mix = { moped: cars[hour] > 0 ? mopeds[hour] / cars[hour] : 0.15, walk: WALK_PER_CAR_TRIP };
+      this.view();
+      t.place(share, 3000, hour + 1, mix, this.visibleRoads(t));
+      this.simHours = 0;
+    });
+    effect(() => {
       const sel = this.store.selectedArea();
       if (this.ready() && this.map) this.map.setFilter('resort-selected', ['==', ['get', 'area_id'], sel]);
     });
@@ -95,6 +135,7 @@ export class MapView implements OnDestroy {
             districts: { type: 'geojson', data: `${origin}/api/geo/districts` },
             disputed: { type: 'geojson', data: `${origin}/api/geo/disputed` },
             roads: { type: 'vector', tiles: [`${origin}/api/tiles/roads/{z}/{x}/{y}.pbf`], minzoom: 4, maxzoom: 14 },
+            vehicles: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
             households: { type: 'vector', tiles: [`${origin}/api/tiles/households/{z}/{x}/{y}.pbf`], minzoom: 5, maxzoom: 14 },
           },
           layers: [
@@ -115,6 +156,28 @@ export class MapView implements OnDestroy {
                 'circle-opacity': 0.8,
               },
             },
+            {
+              id: 'houses', type: 'circle', source: 'households', 'source-layer': 'households', minzoom: 13,
+              paint: {
+                'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, 1.6, 17, 4.5],
+                'circle-color': '#ffffff', 'circle-stroke-color': '#6b7280', 'circle-stroke-width': 0.8,
+              },
+            },
+            {
+              id: 'vehicles', type: 'circle', source: 'vehicles',
+              paint: {
+                'circle-radius': ['interpolate', ['linear'], ['zoom'], 6, ['match', ['get', 'k'], 'car', 1.4, 1], 14, ['match', ['get', 'k'], 'car', 4, 'moped', 3, 2.5]],
+                'circle-color': ['match', ['get', 'k'], 'car', '#1d4ed8', 'moped', '#ea580c', '#16a34a'],
+                'circle-stroke-color': '#ffffff', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 10, 0, 13, 0.6],
+              },
+            },
+            {
+              id: 'encounters', type: 'circle', source: 'vehicles', filter: ['==', ['get', 'c'], 1], minzoom: 13,
+              paint: {
+                'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 3, 16, 8],
+                'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#dc2626', 'circle-stroke-width': 1, 'circle-stroke-opacity': 0.8,
+              },
+            },
             { id: 'resort-selected', type: 'line', source: 'resorts', filter: ['==', ['get', 'area_id'], ''], paint: { 'line-color': '#111827', 'line-width': 2.5 } },
           ],
         },
@@ -132,6 +195,7 @@ export class MapView implements OnDestroy {
       this.ready.set(true);
       map.flyTo({ center: PARAMARIBO, zoom: 6.4, duration: 0 });
     });
+    map.on('moveend', () => this.view.update((v) => v + 1));
     map.on('mousemove', 'resort-fill', (e) => this.hover(e));
     map.on('mousemove', 'district-fill', (e) => this.hover(e));
     map.on('mouseleave', 'resort-fill', () => this.popup?.remove());
@@ -173,5 +237,58 @@ export class MapView implements OnDestroy {
     this.map.fitBounds([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], { padding: 60, maxZoom: 13 });
   }
 
-  ngOnDestroy(): void { this.map?.remove(); }
+  private async startTraffic(): Promise<void> {
+    if (!this.traffic() && !this.loadingTraffic) {
+      this.loadingTraffic = true;
+      try {
+        const fc = await (await fetch(`${window.location.origin}/api/geo/traffic`)).json();
+        const roads: TrafficRoad[] = fc.features
+          .filter((f: { geometry: { type: string } }) => f.geometry?.type === 'LineString')
+          .map((f: { properties: Record<string, unknown>; geometry: { coordinates: [number, number][] } }) => ({
+            id: Number(f.properties['id']), cls: String(f.properties['class'] ?? ''), dailyVehicles: Number(f.properties['daily_vehicles']),
+            congestion: String(f.properties['congestion'] ?? 'free'), coords: f.geometry.coordinates,
+          }));
+        this.traffic.set(new Traffic(roads));
+      } catch {
+        return;
+      } finally {
+        this.loadingTraffic = false;
+      }
+    }
+    if (!this.frame) this.frame = requestAnimationFrame((ts) => this.tick(ts));
+  }
+
+  private stopTraffic(): void {
+    cancelAnimationFrame(this.frame);
+    this.frame = 0;
+    (this.map?.getSource('vehicles') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features: [] });
+    this.store.trafficStats.set(null);
+  }
+
+  /** about 15 frames a second: move every dot, mark cars near slow road users */
+  private tick(ts: number): void {
+    this.frame = requestAnimationFrame((t) => this.tick(t));
+    const t = this.traffic();
+    if (!t || !this.map || document.hidden || ts - this.lastTick < 66) return;
+    const dt = this.lastTick ? Math.min(ts - this.lastTick, 200) / 1000 : 0;
+    this.lastTick = ts;
+    this.simHours += dt * SIM_HOURS_PER_SECOND;
+    const along = t.along(this.simHours);
+    const pos = t.positions(this.simHours, along);
+    const hit = new Set(t.conflicts(along));
+    const features = pos.map((p, i) => ({
+      type: 'Feature' as const, properties: { k: t.vehicles[i].kind, c: hit.has(i) ? 1 : 0 },
+      geometry: { type: 'Point' as const, coordinates: p },
+    }));
+    (this.map.getSource('vehicles') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features });
+    this.store.trafficStats.set({
+      perDot: t.perDot, cars: Math.round(t.onRoad.car), mopeds: Math.round(t.onRoad.moped), walkers: Math.round(t.onRoad.walk),
+      passings: Math.round(t.passingsPerHour), close: hit.size, speedFree: t.carSpeedFree, speedMixed: t.carSpeedMixed,
+    });
+  }
+
+  ngOnDestroy(): void {
+    cancelAnimationFrame(this.frame);
+    this.map?.remove();
+  }
 }

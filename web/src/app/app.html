@@ -54,6 +54,8 @@
     <fieldset>
       <legend>Layers</legend>
       <label class="check"><input type="checkbox" data-testid="dots" [checked]="store.showDots()" (change)="store.showDots.set(!store.showDots())" /> Households as dots</label>
+      <label class="check"><input type="checkbox" data-testid="houses" [checked]="store.showHouses()" (change)="store.showHouses.set(!store.showHouses())" /> Houses (zoom in)</label>
+      <label class="check"><input type="checkbox" data-testid="vehicles" [checked]="store.showVehicles()" (change)="store.showVehicles.set(!store.showVehicles())" /> Traffic: cars, mopeds, people</label>
       <label>Roads
         <select [value]="store.roads()" (change)="store.roads.set($any(value($event)))">
           <option value="network">Road network</option>
@@ -94,6 +96,15 @@
     <app-map />
     <div class="legend">
       <b>{{ store.metric().label }}</b>
+      @if (store.showVehicles() && store.trafficStats(); as t) {
+        <span class="traffic" data-testid="traffic-stats">
+          <i class="dot car"></i>{{ t.cars.toLocaleString('en-US') }} cars
+          <i class="dot moped"></i>{{ t.mopeds.toLocaleString('en-US') }} mopeds
+          <i class="dot walk"></i>{{ t.walkers.toLocaleString('en-US') }} on foot or bike
+          · 1 dot ≈ {{ t.perDot }} · at {{ store.hour() }}:00
+        </span>
+        <span><i class="ring"></i>Red ring (zoomed in): a car within 15 m of someone on a moped, bike or foot. Cars pass or meet such people about {{ (t.passings / 1e6).toFixed(1) }} million times this hour. Mixed traffic slows cars from {{ t.speedFree.toFixed(0) }} to {{ t.speedMixed.toFixed(0) }} km/h on average.</span>
+      }
       @if (store.showDots() && !store.metric().hourly) { <span>Dots: income per person, red = low, green = high. Zoom in to see every household.</span> }
     </div>
   </section>

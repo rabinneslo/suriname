@@ -62,6 +62,25 @@ test.describe('Suriname simulation app', () => {
     await expect(page.getByTestId('area-title')).toContainText(name);
   });
 
+  test('traffic: moving cars, mopeds and people, and houses when zoomed in', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByTestId('map')).toHaveAttribute('data-ready', 'true');
+    await expect(page.getByTestId('traffic-stats')).toContainText('cars');
+    type M = { querySourceFeatures: (s: string) => { geometry: { coordinates: number[] } }[]; getLayoutProperty: (l: string, p: string) => string; jumpTo: (o: object) => void };
+    const first = () => page.evaluate(() => {
+      const m = (window as unknown as { __map: M }).__map;
+      return m.querySourceFeatures('vehicles').slice(0, 20).map((f) => f.geometry.coordinates.join(','));
+    });
+    await expect.poll(async () => (await first()).length).toBeGreaterThan(0);
+    const a = await first();
+    await page.waitForTimeout(1500);
+    expect(await first()).not.toEqual(a); // the dots move
+    await page.getByTestId('vehicles').uncheck();
+    await expect(page.getByTestId('traffic-stats')).toHaveCount(0);
+    await page.evaluate(() => (window as unknown as { __map: M }).__map.jumpTo({ center: [-55.175, 5.835], zoom: 15 }));
+    expect(await page.evaluate(() => (window as unknown as { __map: M }).__map.getLayoutProperty('houses', 'visibility'))).toBe('visible');
+  });
+
   test('a new run shows up and reports progress live', async ({ page }) => {
     test.setTimeout(10 * 60_000);
     await page.goto('/');
