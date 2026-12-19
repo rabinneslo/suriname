@@ -10,3 +10,4 @@ playwright-report/
 docker-compose.override.yml
 sim/core/target/
 sim/core/dist/
+.DS_Store

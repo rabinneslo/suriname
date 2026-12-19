@@ -5,6 +5,10 @@
   <span class="live" [class.on]="events.connected()" data-testid="live">{{ events.connected() ? 'Live' : 'Offline' }}</span>
   @if (activeRunCount()) { <span class="running" data-testid="running">{{ activeRunCount() }} run{{ activeRunCount() > 1 ? 's' : '' }} working…</span> }
   <span class="spacer"></span>
+  <div class="seg view-switch" role="group" aria-label="View">
+    <button type="button" [class.on]="view() === 'map'" (click)="view.set('map')" data-testid="view-map">Map</button>
+    <button type="button" [class.on]="view() === 'dashboard'" (click)="view.set('dashboard')" data-testid="view-dashboard">Dashboard</button>
+  </div>
   <button type="button" class="panel-toggle" (click)="showDetails.set(!showDetails())" [attr.aria-pressed]="showDetails()"
           data-testid="toggle-details" [title]="showDetails() ? 'Hide the details' : 'Show the details'">Details {{ showDetails() ? '›' : '‹' }}</button>
 </header>
@@ -127,10 +131,11 @@
   }
 
   <section class="map-wrap">
-    <div class="map-box">
+    <div class="map-box" [hidden]="view() !== 'map'">
       <app-map />
       <app-map-legend />
     </div>
+    @if (view() === 'dashboard') { <app-dashboard class="dash-box" /> }
     <app-timeline-bar />
   </section>
 
