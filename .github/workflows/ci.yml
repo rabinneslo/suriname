@@ -16,7 +16,14 @@ jobs:
     env:
       DATABASE_URL: postgresql://sim:sim@localhost:5432/sim
     steps:
-      - uses: actions/checkout@v5
+      # actions/checkout cannot fetch SHA-256 repositories yet, so check out with plain git
+      - name: Checkout (SHA-256 repository)
+        env: { TOKEN: "${{ github.token }}" }
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 1 origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
       - uses: actions/setup-python@v6
         with: { python-version: '3.13' }
       - uses: actions/setup-node@v5
@@ -42,7 +49,14 @@ jobs:
       DEFAULT_HOURS: sample
       DEFAULT_YEARS: 2027-2028
     steps:
-      - uses: actions/checkout@v5
+      # actions/checkout cannot fetch SHA-256 repositories yet, so check out with plain git
+      - name: Checkout (SHA-256 repository)
+        env: { TOKEN: "${{ github.token }}" }
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 1 origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
       - name: Start the stack
         run: docker compose up -d --build --wait db api web && docker compose up -d worker
       - uses: actions/setup-node@v5
