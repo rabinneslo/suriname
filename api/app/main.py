@@ -16,6 +16,7 @@ from .bikes import LABELS as BIKE_LABELS
 from . import gold
 from .validation import SCENARIOS, HOURS, DAY_TYPES, valid_period, valid_years
 
+MONTH = Query(0, ge=0, le=12, description='0 = the whole year, 1-12 = that month')
 PERIOD_ORDER = "CASE WHEN period = 'Baseline' THEN '0' ELSE period END"
 
 
@@ -129,12 +130,19 @@ def income_bins(run_id: int, period: str = 'Baseline', area_id: str = 'Suriname'
 
 
 @app.get('/api/runs/{run_id}/hourly')
-def hourly(run_id: int, period: str = 'Baseline', day_type: str = 'weekday'):
+def hourly(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', month: int = MONTH):
+    """Average weekday or Sunday per district and hour: for the whole year (month 0) or one month (1-12; runs from
+    before monthly results fall back to the whole year)."""
     check_period(period)
     if day_type not in DAY_TYPES:
         raise HTTPException(422, f'day_type must be one of {DAY_TYPES}')
-    return fetch_all('SELECT * FROM hourly_profile WHERE run_id = %s AND period = %s AND day_type = %s ORDER BY district, hour',
-                     (run_id, period, day_type))
+    return hourly_rows(run_id, period, day_type, month, '*')
+
+
+def hourly_rows(run_id: int, period: str, day_type: str, month: int, cols: str) -> list[dict]:
+    sql = f'SELECT {cols} FROM hourly_profile WHERE run_id = %s AND period = %s AND day_type = %s AND month = %s ORDER BY district, hour'
+    rows = fetch_all(sql, (run_id, period, day_type, month))
+    return rows if rows or month == 0 else fetch_all(sql, (run_id, period, day_type, 0))
 
 
 @app.get('/api/runs/{run_id}/national')
@@ -248,11 +256,11 @@ def check_day(period: str, day_type: str) -> None:
         raise HTTPException(422, f'day_type must be one of {DAY_TYPES}')
 
 
-def traffic_result(run_id: int, period: str, day_type: str, bike: str = 'none'):
+def traffic_result(run_id: int, period: str, day_type: str, bike: str = 'none', month: int = 0):
     if bike not in BIKE_LABELS:
         raise HTTPException(422, f'bike must be one of {sorted(BIKE_LABELS)}')
     traffic_model.ensure(health()['data_version'])
-    res = traffic_model.result(run_id, period, day_type, bike)
+    res = traffic_model.result(run_id, period, day_type, bike, month)
     if res is None:
         raise HTTPException(404, 'this run has no hourly results for that year and day type')
     return res
@@ -260,17 +268,17 @@ def traffic_result(run_id: int, period: str, day_type: str, bike: str = 'none'):
 
 @app.get('/api/runs/{run_id}/traffic')
 def traffic(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', hour: int = Query(7, ge=0, le=23),
-            bike: str = 'none'):
+            bike: str = 'none', month: int = MONTH):
     """Every household's car and moped trips this hour on the road network: vehicles and v/c per road
     (roads: [road id, v/c, vehicles per hour]), jams by hour, the worst roads, and people at each destination
     (destinations: [id, people there this hour, vehicles arriving per day]). The first call for a year takes ~10 s.
     bike=main|all: with cycle paths (some car and moped trips move to bikes); adds `today` (the hours without them)
     and `bike` (trips that switch, new cyclists, health and fuel)."""
     check_day(period, day_type)
-    out = traffic_model.summary(traffic_result(run_id, period, day_type, bike), hour)
+    out = traffic_model.summary(traffic_result(run_id, period, day_type, bike, month), hour)
     if bike != 'none':
-        today = traffic_model.summary(traffic_result(run_id, period, day_type), hour)
-        res = traffic_result(run_id, period, day_type, bike)
+        today = traffic_model.summary(traffic_result(run_id, period, day_type, 'none', month), hour)
+        res = traffic_result(run_id, period, day_type, bike, month)
         out['today'] = {k: today[k] for k in ('hours', 'jam_km', 'busy_km', 'delay_hours')}
         out['bike'] = res.dem.health
     return out
@@ -278,7 +286,7 @@ def traffic(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', ho
 
 @app.get('/api/runs/{run_id}/trips')
 def trips(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', hour: int = Query(7, ge=0, le=23),
-          limit: int = Query(400, ge=1, le=2000), bbox: str | None = None, bike: str = 'none'):
+          limit: int = Query(400, ge=1, le=2000), bbox: str | None = None, bike: str = 'none', month: int = MONTH):
     """Car trips this hour from homes of car-owning households to their own destinations (or back), routed at this
     hour's speeds (a sample: one returned trip stands for `per_dot` trips)."""
     check_day(period, day_type)
@@ -289,7 +297,7 @@ def trips(run_id: int, period: str = 'Baseline', day_type: str = 'weekday', hour
             assert len(box) == 4 and box[0] < box[2] and box[1] < box[3]
         except (ValueError, AssertionError):
             raise HTTPException(422, 'bbox must be west,south,east,north')
-    res = traffic_result(run_id, period, day_type, bike)
+    res = traffic_result(run_id, period, day_type, bike, month)
     return trip_planner.plan(traffic_model.net(), res, hour, limit=limit, bbox=box)
 
 
@@ -306,13 +314,13 @@ def parse_bbox(bbox: str | None):
 
 @app.get('/api/runs/{run_id}/cars')
 def cars(run_id: int, bbox: str, period: str = 'Baseline', day_type: str = 'weekday', bike: str = 'none',
-         limit: int = Query(1500, ge=1, le=5000)):
+         limit: int = Query(1500, ge=1, le=5000), month: int = MONTH):
     """Every car of the households in the box, with its day plan: legs from home to a destination and back
     (coordinates with clock times in minutes since midnight); between the legs the car is parked at the destination.
     Above `limit` cars an even spread of the households is returned (`shown` of `total`)."""
     check_day(period, day_type)
     box = parse_bbox(bbox)
-    res = traffic_result(run_id, period, day_type, bike)
+    res = traffic_result(run_id, period, day_type, bike, month)
     net = traffic_model.net()
     rows = car_plans.in_box(net, box)
     total = int(net.hh_car[rows].sum())
@@ -324,7 +332,7 @@ def cars(run_id: int, bbox: str, period: str = 'Baseline', day_type: str = 'week
 
 
 @app.get('/api/runs/{run_id}/households/{hh_id}')
-def household(run_id: int, hh_id: int, period: str = 'Baseline', day_type: str = 'weekday', bike: str = 'none'):
+def household(run_id: int, hh_id: int, period: str = 'Baseline', day_type: str = 'weekday', bike: str = 'none', month: int = MONTH):
     """One household: who it is, where it goes (its fixed destinations) and the day of each of its cars."""
     check_day(period, day_type)
     row = fetch_one("""SELECT hh_id, area_id, district, hh_size, inc_pc, poor, sector, kwh, n_car, has_moped,
@@ -336,7 +344,7 @@ def household(run_id: int, hh_id: int, period: str = 'Baseline', day_type: str =
     dests, plans = {}, []
     res = None
     try:
-        res = traffic_result(run_id, period, day_type, bike)
+        res = traffic_result(run_id, period, day_type, bike, month)
         net = traffic_model.net()
     except HTTPException:
         pass

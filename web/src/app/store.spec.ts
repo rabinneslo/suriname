@@ -71,24 +71,23 @@ describe('Store', () => {
 });
 
 describe('Store clock', () => {
-  it('plays the hours of a day, then the next year', () => {
+  it('steps hours through the months, then the next year; loops a day; steps months', () => {
     TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
     const s = TestBed.inject(Store);
-    let steps = 0;
-    s.stepPeriod = () => { steps++; };
+    let years = 0;
+    s.stepPeriod = () => { years++; };
     Object.defineProperty(s, 'hasHourly', { value: () => true });
-    s.play.set('years');
-    s.hour.set(22);
-    s.tick();
-    expect(s.hour()).toBe(23);
-    expect(steps).toBe(0);
-    s.tick();
-    expect(s.hour()).toBe(0);
-    expect(steps).toBe(1);
-    s.play.set('day');
+    s.zoom.set('year');
+    s.month.set(12);
     s.hour.set(23);
     s.tick();
-    expect(s.hour()).toBe(0);
-    expect(steps).toBe(1);   // the day loops within the year
+    expect([s.month(), s.hour(), years]).toEqual([1, 0, 1]);   // 31 Dec 23:00 -> Jan 0:00 of the next year
+    s.zoom.set('day');
+    s.hour.set(23);
+    s.tick();
+    expect([s.month(), s.hour(), years]).toEqual([1, 0, 1]);   // the day loops
+    s.zoom.set('years');
+    s.tick();
+    expect([s.month(), s.hour(), years]).toEqual([2, 0, 1]);   // month by month, same hour
   });
 });

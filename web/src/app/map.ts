@@ -154,7 +154,7 @@ export class MapView implements OnDestroy {
       const bbox = [b.getWest() - mx, b.getSouth() - my, b.getEast() + mx, b.getNorth() + my].map((x) => x.toFixed(4)).join(',');
       this.carsAbort?.abort();
       const ctl = (this.carsAbort = new AbortController());
-      const q = new URLSearchParams({ period, day_type: day, bike, bbox });
+      const q = new URLSearchParams({ period, day_type: day, bike, bbox, month: String(this.store.trafficMonth()) });
       fetch(`${window.location.origin}/api/runs/${runId}/cars?${q}`, { signal: ctl.signal })
         .then((r) => (r.ok ? r.json() : null))
         .then((d: CarsResponse | null) => { if (!ctl.signal.aborted) this.cars.set(d); })
@@ -187,7 +187,7 @@ export class MapView implements OnDestroy {
       const bbox = [b.getWest() - mx, b.getSouth() - my, b.getEast() + mx, b.getNorth() + my].map((x) => x.toFixed(4)).join(',');
       this.tripsAbort?.abort();
       const ctl = (this.tripsAbort = new AbortController());
-      const q = new URLSearchParams({ period, day_type: day, hour: String(hour), limit: '400', bbox, bike: this.store.bike() });
+      const q = new URLSearchParams({ period, day_type: day, hour: String(hour), limit: '400', bbox, bike: this.store.bike(), month: String(this.store.trafficMonth()) });
       fetch(`${window.location.origin}/api/runs/${runId}/trips?${q}`, { signal: ctl.signal })
         .then((r) => (r.ok ? r.json() : null))
         .then((d: TripsResponse | null) => { if (!ctl.signal.aborted) this.trips.set(d); })

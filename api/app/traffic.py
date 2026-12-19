@@ -372,8 +372,8 @@ class TrafficModel:
                 self._net = build_network()
             return self._net
 
-    def result(self, run_id: int, period: str, day_type: str, bike: str = 'none') -> TrafficResult | None:
-        key = (run_id, period, day_type, bike)
+    def result(self, run_id: int, period: str, day_type: str, bike: str = 'none', month: int = 0) -> TrafficResult | None:
+        key = (run_id, period, day_type, bike, month)
         with self._lock:
             if key in self._results:
                 self._results.move_to_end(key)
@@ -383,14 +383,15 @@ class TrafficModel:
             with self._lock:
                 if key in self._results:
                     return self._results[key]
-            rows = fetch_all('''SELECT district, hour, car_trips, moped_trips, work, school, "out" FROM hourly_profile
-                                WHERE run_id = %s AND period = %s AND day_type = %s''', (run_id, period, day_type))
+            sql = '''SELECT district, hour, car_trips, moped_trips, work, school, "out" FROM hourly_profile
+                     WHERE run_id = %s AND period = %s AND day_type = %s AND month = %s'''
+            rows = fetch_all(sql, (run_id, period, day_type, month)) or fetch_all(sql, (run_id, period, day_type, 0))
             if not rows:
                 return None
             res = assign(self.net(), rows, bike)
             with self._lock:
                 self._results[key] = res
-                while len(self._results) > 8:
+                while len(self._results) > 12:
                     self._results.popitem(last=False)
             return res
 

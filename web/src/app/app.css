@@ -80,3 +80,8 @@ h3 { font-size: 13px; margin: 14px 0 4px; }
 .gold h3 { color: #a16207; }
 .gold dd small { color: #6b7280; }
 .gold details ul { padding-left: 16px; margin: 4px 0; }
+.timeline legend { display: flex; gap: 8px; align-items: baseline; }
+.timeline .year-tag { font-size: 11px; color: #6b7280; font-weight: 400; }
+.timeline .zoom { margin-bottom: 4px; }
+.timeline .hour-pick { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.timeline .hour-pick input { flex: 1; }

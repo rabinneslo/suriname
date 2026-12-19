@@ -42,15 +42,15 @@ test.describe('Suriname simulation app', () => {
     await expect(page.getByTestId('area-value')).toContainText('%');
   });
 
-  test('time bar moves through the years', async ({ page }) => {
+  test('one timeline moves through the years and months', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByTestId('year')).toHaveText('2026');
-    const slider = page.getByTestId('year-slider');
-    await expect.poll(async () => Number(await slider.getAttribute('max'))).toBeGreaterThan(0);
-    await slider.fill('1');
+    const slider = page.getByTestId('timeline');   // all years: one step per month
+    await expect.poll(async () => Number(await slider.getAttribute('max'))).toBeGreaterThan(12);
+    await slider.fill('12');
     await expect(page.getByTestId('year')).toHaveText('2027');
     await page.getByTestId('play').click();
-    await expect(page.getByTestId('year')).not.toHaveText('2027', { timeout: 5000 });
+    await expect(page.getByTestId('time-label')).not.toContainText('Jan 2027', { timeout: 10000 });
     await page.getByTestId('play').click();
   });
 

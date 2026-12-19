@@ -20,7 +20,7 @@ AREA_COLS = ['period', 'level', 'area_id', 'district', 'resort', 'households', '
              'gov_pct', 'no_grid_pct', 'persons_poor_pct', 'unemployment_pct', 'airco_pct', 'car_pct', 'solar_pct']
 SECTOR_COLS = ['period', 'area_id', 'sector_group', 'households']
 BIN_COLS = ['period', 'area_id', 'bin_from', 'households', 'poor_households']
-HOURLY_COLS = ['period', 'day_type', 'district', 'hour', 'electricity_mwh', 'solar_mwh', 'grid_mwh', 'battery_mwh', 'home_asleep', 'home_awake', 'travel', 'work',
+HOURLY_COLS = ['period', 'month', 'day_type', 'district', 'hour', 'electricity_mwh', 'solar_mwh', 'grid_mwh', 'battery_mwh', 'home_asleep', 'home_awake', 'travel', 'work',
                'school', 'out', 'away_gold_camp', 'car_trips', 'moped_trips', 'bus_passenger_trips']
 
 # official OCHA COD admin-2 names -> census resort names used by the population
@@ -88,7 +88,7 @@ def parse_progress_line(line: str) -> dict | None:
 
 
 def hourly_rows(records: list[dict], period: str, run_id: int) -> list[tuple]:
-    return rows([{**r, 'period': period} for r in records], HOURLY_COLS, run_id)
+    return rows([{'month': 0, **r, 'period': period} for r in records], HOURLY_COLS, run_id)   # month 0 = the whole year
 
 
 def solar_rows(hh_ids: list[int], year: int, run_id: int) -> list[tuple]:

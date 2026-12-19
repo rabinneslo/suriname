@@ -342,12 +342,15 @@ def run_hourly(HL, st, year, mode, hh_dist_code, w):
 
 # ------------------------------------------------------------------------------------------------ economic loop
 def hourly_profile(hr):
-    """Average weekday and Sunday per district, year and hour, weighted by the days each simulated day stands for."""
-    return (hr.filter(pl.col('day_type') != 'saturday')
-            .group_by(['year', 'day_type', 'district', 'hour'])
-            .agg([(pl.col(c) * pl.col('days_represented')).sum() / pl.col('days_represented').sum() for c in
-                  ['electricity_mwh', 'solar_mwh', 'grid_mwh', 'battery_mwh'] + ACTS + ['car_trips', 'moped_trips', 'bus_passenger_trips']])
-            .sort(['year', 'day_type', 'district', 'hour']))
+    """Average weekday and Sunday per district, year and hour, weighted by the days each simulated day stands for:
+    for the whole year (month 0) and for each month (heat, school holidays and sunshine differ by month)."""
+    cols = ['electricity_mwh', 'solar_mwh', 'grid_mwh', 'battery_mwh'] + ACTS + ['car_trips', 'moped_trips', 'bus_passenger_trips']
+    cols = [c for c in cols if c in hr.columns]
+    h = hr.filter(pl.col('day_type') != 'saturday').with_columns(pl.col('date').cast(pl.Date).dt.month().cast(pl.Int64).alias('month'))
+    agg = [(pl.col(c) * pl.col('days_represented')).sum() / pl.col('days_represented').sum() for c in cols]
+    year = h.group_by(['year', 'day_type', 'district', 'hour']).agg(agg).with_columns(pl.lit(0, pl.Int64).alias('month'))
+    month = h.group_by(['year', 'month', 'day_type', 'district', 'hour']).agg(agg)
+    return pl.concat([year, month.select(year.columns)]).sort(['year', 'month', 'day_type', 'district', 'hour'])
 
 def emit(line):
     if not A.progress: return

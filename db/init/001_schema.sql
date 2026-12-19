@@ -144,3 +144,13 @@ CREATE TABLE IF NOT EXISTS destinations (
   osm text,
   geom geometry(Point, 4326) NOT NULL
 );
+
+-- added 2026-12-19: hourly results per month (1-12) as well as for the whole year (month 0)
+ALTER TABLE hourly_profile ADD COLUMN IF NOT EXISTS month smallint NOT NULL DEFAULT 0;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.key_column_usage
+                 WHERE table_name = 'hourly_profile' AND constraint_name = 'hourly_profile_pkey' AND column_name = 'month') THEN
+    ALTER TABLE hourly_profile DROP CONSTRAINT hourly_profile_pkey;
+    ALTER TABLE hourly_profile ADD PRIMARY KEY (run_id, period, month, day_type, district, hour);
+  END IF;
+END $$;

@@ -39,7 +39,8 @@ web (nginx) ──► api (FastAPI) ──► db (PostgreSQL 17 + PostGIS)
   forest cleared and muddy rivers, mercury in river fish (with a lag), health in interior villages that eat that fish
   (high hair mercury, children's IQ, people needing care) and the government budget (small-scale gold royalties, health
   care, the policy's cost). Every assumption is listed at the top of the module and returned with the answer.
-* **web**: map coloured by resort (per year) or district (per hour), year bar and hour bar with play, trend per scenario,
+* **web**: map coloured by resort (per year) or district (per hour), one timeline (all years month by month, one year
+  hour by hour, or one day) with play, trend per scenario,
   day profile, income histogram, sectors, resort ranking, and a form to start new runs. Roads coloured by how busy they
   are each hour, a list of the worst jams, and schools, hospitals, government, offices, shops, ports and mines as icons
   (with the people there this hour).

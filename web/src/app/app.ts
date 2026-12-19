@@ -165,6 +165,43 @@ export class App {
     return colorClasses(this.store.colorDomain(), m).map((c) => ({ color: c.color, label: formatValue(c.from, m) }));
   });
 
+  protected readonly MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  private yearIdx(): number { return Math.max(0, this.store.periods().indexOf(this.store.period())); }
+
+  /** the one timeline: its range and position at the chosen zoom */
+  protected readonly tl = computed(() => {
+    const ps = this.store.periods(), n = Math.max(1, ps.length), y = this.yearIdx(), m = this.store.month() - 1, h = this.store.hour();
+    if (this.store.zoom() === 'year') {
+      return { max: 12 * 24 - 1, value: m * 24 + h, ticks: this.MONTHS.map((x, i) => (i % 2 === 0 ? x : '·')), aria: 'Month and hour of the year' };
+    }
+    if (this.store.zoom() === 'day') {
+      return { max: 23, value: h, ticks: ['0:00', '6:00', '12:00', '18:00', '23:00'], aria: 'Hour of the day' };
+    }
+    return { max: n * 12 - 1, value: y * 12 + m, ticks: ps.map((p, i) => (i % 2 === 0 ? periodLabel(p) : '·')), aria: 'Year and month' };
+  });
+
+  protected slide(v: number): void {
+    const z = this.store.zoom();
+    if (z === 'years') {
+      this.store.periodIndex.set(Math.floor(v / 12));
+      this.store.month.set((v % 12) + 1);
+    } else if (z === 'year') {
+      this.store.month.set(Math.floor(v / 24) + 1);
+      this.store.hour.set(v % 24);
+    } else this.store.hour.set(v);
+  }
+
+  protected readonly timeLabel = computed(() =>
+    this.store.hasHourly() ? `${this.MONTHS[this.store.month() - 1]} ${periodLabel(this.store.period())} · ${this.store.hour()}:00` : periodLabel(this.store.period()));
+
+  protected readonly playHint = computed(() => {
+    if (!this.store.hasHourly()) return 'Play steps through the years.';
+    const z = this.store.zoom();
+    return z === 'years' ? `Play steps month by month through all years, at ${this.store.hour()}:00 (traffic: the year's average day).`
+      : z === 'year' ? 'Play steps hour by hour through every month, then the next year.'
+      : `Play loops the 24 hours of ${this.MONTHS[this.store.month() - 1]} ${periodLabel(this.store.period())}.`;
+  });
+
   protected readonly jamSeries = computed<Series[]>(() => {
     const t = this.store.trafficNow();
     const hrs = t?.hours ?? [];

@@ -24,35 +24,36 @@
       </select>
     </label>
 
-    <fieldset class="time">
-      <legend>Year <b data-testid="year">{{ periodLabel(store.period()) }}</b></legend>
+    <fieldset class="time timeline" data-testid="timeline-box">
+      <legend><b data-testid="time-label">{{ timeLabel() }}</b> <span class="year-tag">year <b data-testid="year">{{ periodLabel(store.period()) }}</b></span></legend>
+      <div class="seg zoom" aria-label="Timeline zoom">
+        <button type="button" [class.on]="store.zoom() === 'years'" (click)="store.zoom.set('years')" data-testid="zoom-years">All years</button>
+        <button type="button" [class.on]="store.zoom() === 'year'" (click)="store.zoom.set('year')" [disabled]="!store.hasHourly()" data-testid="zoom-year">One year</button>
+        <button type="button" [class.on]="store.zoom() === 'day'" (click)="store.zoom.set('day')" [disabled]="!store.hasHourly()" data-testid="zoom-day">One day</button>
+      </div>
       <div class="row">
-        <button type="button" data-testid="play" (click)="store.play.set(store.play() === 'years' ? 'off' : 'years')" [disabled]="store.periods().length < 2"
-                [attr.aria-label]="store.play() === 'years' ? 'Pause' : 'Play the years, each day hour by hour'">{{ store.play() === 'years' ? '❚❚' : '▶' }}</button>
-        <input type="range" data-testid="year-slider" min="0" [max]="Math.max(0, store.periods().length - 1)" step="1"
-               [value]="store.periodIndex()" (input)="store.periodIndex.set(+value($event))" aria-label="Year" />
+        <button type="button" data-testid="play" (click)="store.playing.set(!store.playing())" [disabled]="tl().max < 1"
+                [attr.aria-label]="store.playing() ? 'Pause' : 'Play'">{{ store.playing() ? '❚❚' : '▶' }}</button>
+        <input type="range" data-testid="timeline" min="0" [max]="tl().max" step="1" [value]="tl().value"
+               (input)="slide(+value($event))" [attr.aria-label]="tl().aria" />
       </div>
       <div class="ticks">
-        @for (p of store.periods(); track p; let i = $index) { <span>{{ i % 2 === 0 ? periodLabel(p) : '·' }}</span> }
+        @for (t of tl().ticks; track $index) { <span>{{ t }}</span> }
       </div>
-    </fieldset>
-
-    <fieldset class="time" [disabled]="!store.hasHourly()">
-      <legend>Hour <b data-testid="hour">{{ store.hour() }}:00</b></legend>
-      <div class="row">
-        <button type="button" data-testid="play-hour" (click)="store.play.set(store.play() === 'day' ? 'off' : 'day')"
-                [attr.aria-label]="store.play() === 'day' ? 'Pause' : 'Play the hours of this year'">{{ store.play() === 'day' ? '❚❚' : '▶' }}</button>
-        <input type="range" data-testid="hour-slider" min="0" max="23" step="1" [value]="store.hour()" (input)="store.hour.set(+value($event))" aria-label="Hour" />
-      </div>
+      @if (store.zoom() === 'years' && store.hasHourly()) {
+        <div class="row hour-pick">
+          <span>Hour</span>
+          <input type="range" data-testid="hour-slider" min="0" max="23" step="1" [value]="store.hour()" (input)="store.hour.set(+value($event))" aria-label="Hour of the day" />
+          <b data-testid="hour">{{ store.hour() }}:00</b>
+        </div>
+      }
       <div class="seg">
         <button type="button" [class.on]="store.dayType() === 'weekday'" (click)="store.dayType.set('weekday')">Weekday</button>
         <button type="button" [class.on]="store.dayType() === 'sunday'" (click)="store.dayType.set('sunday')">Sunday</button>
       </div>
-      @if (!store.hasHourly()) { <small>This run has no hourly results.</small> }
+      <small class="clock" data-testid="clock">{{ playHint() }}{{ store.playing() && store.catchingUp() ? ' · loading…' : '' }}</small>
+      @if (!store.hasHourly()) { <small>This run has yearly results only.</small> }
     </fieldset>
-    @if (store.play() !== 'off') {
-      <small class="clock" data-testid="clock">{{ store.play() === 'years' ? 'Playing every year, hour by hour: ' : 'Playing the day of ' }}{{ periodLabel(store.period()) }}, {{ store.hour() }}:00{{ store.catchingUp() ? ' · loading this hour…' : '' }}</small>
-    }
     <div class="seg speed" data-testid="speed" aria-label="Playback speed">
       <span>Speed</span>
       <button type="button" [class.on]="store.speed() === 'slow'" (click)="store.speed.set('slow')">Slow</button>
