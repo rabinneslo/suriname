@@ -4,6 +4,7 @@ import * as d3 from 'd3';
 import { Store, Weather } from './store';
 import { EventsService } from './events.service';
 import { MapView } from './map';
+import { Dashboard } from './dashboard';
 import { BarChart, Bar } from './charts/bar-chart';
 import { Histogram } from './charts/histogram';
 import { LineChart, Series } from './charts/line-chart';
@@ -24,7 +25,7 @@ export type DetailTab = 'overview' | 'traffic' | 'energy' | 'gold';
 
 @Component({
   selector: 'app-root',
-  imports: [MapView, MapLegend, TimelineBar, Section, BarChart, Histogram, LineChart, DecimalPipe],
+  imports: [MapView, MapLegend, TimelineBar, Section, BarChart, Histogram, LineChart, DecimalPipe, Dashboard],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './app.html',
   styleUrl: './app.css',
@@ -69,6 +70,8 @@ export class App {
   // layout: side panels that fold away, and the tab of the details panel
   protected readonly showControls = persisted('panel.controls', true);
   protected readonly showDetails = persisted('panel.details', true);
+  /** the map, or charts and figures only */
+  protected readonly view = persisted<'map' | 'dashboard'>('view', 'map');
   protected readonly tab = signal<DetailTab>('overview');
   protected readonly tabs = computed(() => {
     const t: { key: DetailTab; label: string }[] = [{ key: 'overview', label: 'Overview' }];

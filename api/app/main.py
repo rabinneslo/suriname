@@ -206,6 +206,16 @@ def national(run_id: int):
     return [r['data'] for r in fetch_all('SELECT data FROM national_results WHERE run_id = %s ORDER BY year', (run_id,))]
 
 
+@app.get('/api/national-trend')
+def national_trend(runs: str = Query('', description='comma-separated run ids')):
+    """The yearly national results of several runs (for the dashboard): one row per run and year, the figures in `data`."""
+    ids = [int(x) for x in runs.split(',') if x.strip().isdigit()][:10]
+    if not ids:
+        return []
+    return fetch_all('''SELECT n.run_id, r.scenario, r.label, n.year, n.data FROM national_results n JOIN runs r ON r.id = n.run_id
+                        WHERE n.run_id = ANY(%s) ORDER BY n.run_id, n.year''', (ids,))
+
+
 @app.get('/api/trend')
 def trend(area_id: str = 'Suriname', runs: str = Query('', description='comma-separated run ids')):
     ids = [int(x) for x in runs.split(',') if x.strip().isdigit()][:10]
